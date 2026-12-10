@@ -1,5 +1,7 @@
 # Glisse Fast
 
+![描述](access/image.png)
+
 **[Live demo →](https://wwog.github.io/glisse-fast/)** · **[Upstream Glisse](https://github.com/0kzh/glisse)** · **[MIT](LICENSE)**
 
 Glisse Fast is a performance-focused fork of [Glisse](https://github.com/0kzh/glisse), a faithful implementation of Apple's Liquid Glass for the web. The components, their API and their look are unchanged. The work is under the glass: lens rendering is substantially faster, glass no longer re-fits itself on unrelated re-renders, and several long-standing scroll and style-recalculation bugs are fixed.
