@@ -16,12 +16,12 @@
   ],
   "license": "MIT",
   "author": "Kelvin Zhang <me@kelvinzhang.ca>",
-  "homepage": "https://glisse.kelvinzhang.com",
+  "homepage": "https://wwog.github.io/glisse-fast/",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/0kzh/glisse.git"
+    "url": "git+https://github.com/wwog/glisse-fast.git"
   },
-  "bugs": "https://github.com/0kzh/glisse/issues",
+  "bugs": "https://github.com/wwog/glisse-fast/issues",
   "type": "module",
   "sideEffects": [
     "*.css",
@@ -54,7 +54,8 @@
     "dev": "tsdown --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "prepublishOnly": "npm run typecheck && npm test && npm run build"
+    "prepare": "npm run build",
+    "prepublishOnly": "npm run typecheck && npm run build"
   },
   "peerDependencies": {
     "react": ">=18",

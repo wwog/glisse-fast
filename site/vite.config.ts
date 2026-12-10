@@ -4,8 +4,13 @@ import { fileURLToPath } from "node:url";
 import { Features } from "lightningcss";
 import { defineConfig } from "vite";
 
+// GitHub Pages serves a project site at /<repo>/, so the deploy workflow sets
+// this. Local dev and any other host keep the site at the root.
+const base = process.env.GITHUB_PAGES_BASE || "/";
+
 // The site runs against the library's source, so a change to the glass shows here at once.
 export default defineConfig({
+  base,
   // The version of the library the site is built from, shown by its name until npm says what the latest is.
   define: { __GLISSE_VERSION__: JSON.stringify(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version) },
   plugins: [

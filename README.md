@@ -1,13 +1,56 @@
-https://github.com/user-attachments/assets/a970f7fb-32fb-4275-9726-012861f1c5cf
+# Glisse Fast
 
-[Glisse](https://glisse.kelvinzhang.ca) is a faithful implementation of Apple's Liquid Glass for the web.
+**[Live demo →](https://wwog.github.io/glisse-fast/)** · **[Upstream Glisse](https://github.com/0kzh/glisse)** · **[MIT](LICENSE)**
 
-## Usage
+Glisse Fast is a performance-focused fork of [Glisse](https://github.com/0kzh/glisse), a faithful implementation of Apple's Liquid Glass for the web. The components, their API and their look are unchanged. The work is under the glass: lens rendering is substantially faster, glass no longer re-fits itself on unrelated re-renders, and several long-standing scroll and style-recalculation bugs are fixed.
 
-Glisse is on [npm](https://www.npmjs.com/package/glisse). To start using the library, install it in your project:
+The demo, **Aurora**, is an Apple-style agent app built entirely from Glisse components. It is deployed to GitHub Pages on every push.
 
-```bash
-npm install glisse
+## Performance
+
+- **Three lens maps in one texture.** The pull-across, pull-down and light maps are packed into a single RGBA image, so a lens costs one PNG encode and decode instead of three. The shape map is drawn only when a filter needs it.
+- **Most of the lens map is skipped.** Distance to a rounded rectangle takes a cheap straight-edge path with no `hypot`, pixels beyond the bend band return immediately, and pixels whose light and bend round to nothing are not shaded. The neutral background is written a word at a time instead of pixel by pixel.
+- **Cheaper light math.** The common exponents (1, 1.5, 2, 3) use multiplication and a square root instead of `x ** p`; per-row and per-column direction values are precomputed; light settings are hoisted out of the inner loop.
+- **Re-fitting only when something changed.** Each piece of glass remembers the box, radius, tint, theme and `--lg-*` values it was fitted for. A parent re-render — a streaming message, a ticking timer — no longer re-fits every piece of glass on the page.
+- **One style read per fitting.** Filter fitting and rim painting share a single `getComputedStyle`, and the fit runs before the rim's style write, removing a style write → read round trip.
+- **No second blur on an already-blurred window.** Glass on a `data-lg-surface` window keeps its tint, rim and light but skips blurring a backdrop the window has already blurred.
+
+Aurora's **Performance** panel (in the toolbar's menu) shows live FPS, frame time and dropped frames, with an optional stress mode, so the difference can be measured on your own machine.
+
+## Fixes
+
+- **Scrolling no longer fights the hand.** While a pointer holds the scrollbar, the synced view stops following and catches up on release. Previously a streamed line or a resized row could move the bar out from under the pointer.
+- **No snap-back when content grows.** The bar's echo of a programmatic scroll is ignored, so a view that just grew past the bar's old end is not pulled back to where it was.
+- **Rim and filter no longer force each other's style calculation.** Painting the rim after fitting, with one shared style read, removes the repeated forced recalculation.
+- **Controls on a glass window no longer blur the same backdrop twice**, removing the stacked double frost the layering used to produce.
+
+## Live demo
+
+<https://wwog.github.io/glisse-fast/>
+
+Aurora is a desktop-like agent app — sidebar, streaming thread, composer, settings, sheets, menus and a glass HUD — made only of Glisse components.
+
+## Install
+
+The fork is not published to npm. Install it straight from GitHub; npm builds the package during install through the `prepare` script:
+
+```sh
+npm install github:wwog/glisse-fast
+```
+
+Or pin a commit:
+
+```sh
+npm install github:wwog/glisse-fast#<commit>
+```
+
+For local development:
+
+```sh
+git clone https://github.com/wwog/glisse-fast.git
+cd glisse-fast
+npm install
+npm run build
 ```
 
 Then use the components anywhere. Their styles come with them.
@@ -25,58 +68,47 @@ function Settings() {
 }
 ```
 
-## Documentation
+Requires React 18 or later.
 
-See every component, with live examples and code, at [glisse.kelvinzhang.ca](https://glisse.kelvinzhang.ca).
-
-## Agent skill
-
-[`skills/glisse`](skills/glisse) teaches coding agents to use Glisse: which component to reach for, how to compose and theme them, and the mistakes to avoid. Add it to your project with:
+## Development
 
 ```sh
-npx skills add 0kzh/glisse
-```
+npm install            # library dependencies
+npm run typecheck
+npm run build          # dist/
 
-## Docs site
-
-The docs live in `site/`, and run against the library's source:
-
-```sh
-npm install            # the library's dependencies, which the site's type check needs too
 cd site && npm install
 npm run dev            # http://localhost:5199
 ```
 
-## Glisse for GPUI
+`site/` compiles the library from `src/` through a Vite alias, so a change to the glass shows in the demo immediately.
 
-The same component system is ported to Rust on **official gpui 0.3.0 plus a
-small backdrop patch**: `RenderOnce` components in `crates/components`, the
-platform surface in `crates/foundation`, and the Aurora agent in `crates/demo`.
-`patched/` is the official release with the backdrop pass added; the diff lives
-in `patches/backdrop.patch` and is reproducible with
-`scripts/prepare-patched.sh`.
-
-Applications that use the components must add the same `[patch.crates-io]`
-table. `glisse-gpui-foundation` fails at compile time if the patched gpui is
-missing.
-
-> The WebAssembly build compiles, but the official 0.3.0 web platform still has
-> a canvas presentation issue; see [docs/PLAN.md §6](docs/PLAN.md#6-当前已知问题).
+The [`skills/glisse`](skills/glisse) skill teaches coding agents which component to reach for, how to compose and theme them, and the mistakes to avoid:
 
 ```sh
-cargo run -p glisse-demo                       # native
-cargo run -p glisse-demo --features bench --bin glisse-bench   # 120-frame bench + screenshot
-cd crates/demo && trunk serve                  # http://127.0.0.1:8080
-
-scripts/fetch-refs.sh        # .ref/gpui + .ref/gpui-kit (reference only)
-scripts/prepare-patched.sh   # rebuild patched/ from official crates + patch
+npx skills add wwog/glisse-fast
 ```
 
-See [docs/PLAN.md](docs/PLAN.md) for the decision and update policy,
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the crate graph and downstream
-contract, [`crates/components/README.md`](crates/components/README.md) and the
-[`glisse-gpui` skill](skills/glisse-gpui/SKILL.md).
+## Deployment
 
-## License
+[`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) typechecks and builds the library, builds `site/` with `GITHUB_PAGES_BASE=/<repo>/`, and publishes it to GitHub Pages on every push to `main`.
 
-MIT
+GitHub Pages has to use Actions as its source once: open **Settings → Pages** and set **Build and deployment → Source** to **GitHub Actions**. A workflow's default `GITHUB_TOKEN` cannot change that repository setting.
+
+To build the Pages bundle locally:
+
+```sh
+cd site
+GITHUB_PAGES_BASE=/glisse-fast/ npm run build
+GITHUB_PAGES_BASE=/glisse-fast/ npm run preview
+```
+
+## Documentation
+
+Glisse Fast keeps upstream's components and API. Upstream's documentation site, with live examples and code for every component, is at [glisse.kelvinzhang.ca](https://glisse.kelvinzhang.ca).
+
+## Upstream and license
+
+Glisse Fast is based on [Glisse](https://github.com/0kzh/glisse) by [Kelvin Zhang](https://github.com/0kzh). The components, their names and their API are his work; this fork changes the rendering internals and adds the Aurora demo and the GitHub Pages deployment. The GPUI port described in upstream's README is not part of this repository.
+
+MIT — see [LICENSE](LICENSE).
