@@ -108,12 +108,12 @@ export function soften(id: string, foot = false): { filter: SVGElement; fit(band
 
 /**
  * Softens what a scroll view holds as it passes under what lies over its
- * top, and keeps its scroller clear of that: blurred and faded more the
- * nearer the top it is, and by nothing at the foot of what lies over it,
- * with no line where it ends, as macOS and iOS draw it. Under a `bar` that's
- * down the bar's depth, and with a `foot` the same is done under what lies
- * over its bottom. Rendered after the view, inside the `.lg-scroll` around
- * it.
+ * top, and keeps its scroller over the whole view, reaching the top of what
+ * lies over it: blurred and faded more the nearer the top it is, and by
+ * nothing at the foot of what lies over it, with no line where it ends, as
+ * macOS and iOS draw it. Under a `bar` that's down the bar's depth, and with
+ * a `foot` the same is done under what lies over its bottom. Rendered after
+ * the view, inside the `.lg-scroll` around it.
  */
 export function ScrollEdges({ view, bar = false, foot = false }: { view: RefObject<HTMLElement | null>; bar?: boolean; foot?: boolean }): ReactNode {
   useEffect(() => {
@@ -214,10 +214,11 @@ export function ScrollEdges({ view, bar = false, foot = false }: { view: RefObje
       if (!within) return;
       // On for as long as there's anything to scroll, so nothing is laid out again during a scroll.
       if (band > 0) {
-        within.fit(band, width, beneath, around.clientHeight);
-        around.style.filter = `url(#${within.filter.id})`;
+        within.fit(band, width, beneath, element.clientHeight);
+        // The filter softens what scrolls; the scroller over it keeps its own weight.
+        element.style.filter = `url(#${within.filter.id})`;
       } else {
-        around.style.removeProperty("filter");
+        element.style.removeProperty("filter");
       }
     };
 
@@ -267,7 +268,7 @@ export function ScrollEdges({ view, bar = false, foot = false }: { view: RefObje
       around.style.removeProperty("--lg-edge-top");
       around.style.removeProperty("--lg-edge-bottom");
       around.style.removeProperty("--lg-scroll-gutter");
-      around.style.removeProperty("filter");
+      element.style.removeProperty("filter");
       delete around.dataset.soften;
       delete around.dataset.under;
       delete around.dataset.over;

@@ -2347,6 +2347,11 @@ button.lg-sheet-handle:focus-visible {
     rgb(0 0 0 / 0.8) calc(0.85 * var(--lg-edge-top-size)),
     #000 var(--lg-edge-top-size)
   );
+}
+
+/* What fades is what scrolls, not the scroller beside it: the bar keeps its
+   weight all the way to the top. */
+.lg-scroll[data-soften="filter"] > :first-child {
   -webkit-mask-image: var(--lg-edge-fade);
   mask-image: var(--lg-edge-fade);
 }
@@ -2496,8 +2501,9 @@ button.lg-sheet-handle:focus-visible {
 }
 
 /* The view's own scroller would run up under what lies over it and soften
-   with what scrolls, so it's hidden, and another stands in for it that
-   starts where the softening ends (see ScrollEdges). */
+   with what scrolls, so it's hidden, and another stands in for it over the
+   whole view, from the top of the bar to the foot of it, as a window's own
+   scroller runs under its toolbar (see ScrollEdges). */
 .lg-scroll[data-soften] > :first-child {
   scrollbar-width: none;
 }
@@ -2508,7 +2514,7 @@ button.lg-sheet-handle:focus-visible {
 
 .lg-scroller {
   position: absolute;
-  inset-block: var(--lg-edge-top-size) var(--lg-edge-bottom-size);
+  inset-block: 0;
   inset-inline-end: 0;
   display: none;
   min-width: 16px;

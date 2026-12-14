@@ -1,0 +1,13 @@
+[build]
+target = "index.html"
+dist = "dist-web"
+public_url = "/"
+filehash = true
+
+[serve]
+address = "0.0.0.0"
+port = 8080
+open = false
+
+[watch]
+watch = ["src", "index.html"]

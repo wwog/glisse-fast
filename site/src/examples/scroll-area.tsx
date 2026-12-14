@@ -4,7 +4,7 @@ const notes = [
   "Glass that's held in the bar bends what scrolls under it.",
   "What passes behind the bar goes out of focus, and fades by more than half.",
   "It ends in a line at the bar's foot, which shows once anything has passed under.",
-  "The scroller starts below the bar, so it's never softened with the rest.",
+  "The scroller reaches the top of the bar, and is never softened with the rest.",
 ];
 
 export default function Example() {

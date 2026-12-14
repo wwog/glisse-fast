@@ -9,6 +9,7 @@ import {
   onPress,
   readStyle,
   REFRACTION,
+  releaseBackdropLens,
   shapeOf,
   unseen,
   whenCalm,
@@ -188,26 +189,36 @@ export function alongRimMap(
 }
 
 const rims = new Map<string, string>();
+// How many rims are kept: a page's glass, not every size a glass passes
+// through on its way from one to another. Letting go of one costs only the
+// drawing, as each piece of glass keeps the URL it was given, and the page's
+// image cache keeps it loaded for as long as it's used.
+const RIMS = 128;
 let palette: CanvasRenderingContext2D | null | undefined;
 
 // The rim's picture for a shape, as a data URL: drawn once, and kept for the
 // next glass of that shape.
 function rimPicture(shape: Shape, shine: number, edge: Colour | null, density: number): string | undefined {
   const key = [shape.width, shape.height, shape.radius, shape.exponent ?? 2, shine, edge ?? "along", density].join("|");
-  let url = rims.get(key);
-  if (!url) {
-    const { columns, rows, data } = edge ? rimMap(shape, shine, density, edge) : alongRimMap(shape, shine, density);
-    const canvas = document.createElement("canvas");
-    canvas.width = columns;
-    canvas.height = rows;
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (!context) return;
-    const image = context.createImageData(columns, rows);
-    image.data.set(data);
-    context.putImageData(image, 0, 0);
-    url = canvas.toDataURL();
-    rims.set(key, url);
+  const kept = rims.get(key);
+  if (kept) {
+    // Asked for again: kept to the end, where what's least recent is first.
+    rims.delete(key);
+    rims.set(key, kept);
+    return kept;
   }
+  const { columns, rows, data } = edge ? rimMap(shape, shine, density, edge) : alongRimMap(shape, shine, density);
+  const canvas = document.createElement("canvas");
+  canvas.width = columns;
+  canvas.height = rows;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return;
+  const image = context.createImageData(columns, rows);
+  image.data.set(data);
+  context.putImageData(image, 0, 0);
+  const url = canvas.toDataURL();
+  rims.set(key, url);
+  if (rims.size > RIMS) rims.delete(rims.keys().next().value!);
   return url;
 }
 
@@ -1078,6 +1089,7 @@ export function useRefraction(ref: RefObject<HTMLElement | null>, selection = fa
       stopFinding();
       stopStanding?.();
       fitting.stop();
+      releaseBackdropLens(element);
       element.removeAttribute("data-rim");
     };
   }, [ref, selection, bendsBackdrop]);
@@ -1111,7 +1123,12 @@ export function refractSelection(element: HTMLElement, bendsBackdrop: boolean): 
   const fit = () => fitSelection(element, bendsBackdrop && refractsBackdrop());
   // Its rims are fitted as it's first laid out, as plain glass's is painted: it isn't seen without them.
   const fitting = refitting(element, fit, properties, () => element.style.getPropertyValue("--lg-rim") || fit());
-  if (!bendsBackdrop) return fitting.stop;
+  if (!bendsBackdrop) {
+    return () => {
+      fitting.stop();
+      releaseFitted(element);
+    };
+  }
   // Turned flat, or back, it's fitted again: what it bends with is taken from it, or given back.
   let level = flat(element);
   const stopWatching = onBackdropChange(() => {
@@ -1122,17 +1139,64 @@ export function refractSelection(element: HTMLElement, bendsBackdrop: boolean): 
   return () => {
     stopWatching();
     fitting.stop();
+    releaseFitted(element);
   };
 }
 
 interface Selection {
+  /** The key it's cached by. */
+  key: string;
   filter: string;
   rim: string;
   /** The brighter rim, for a light page. */
   brightRim: string;
+  /** The filter the three name, whose maps it holds. */
+  node: SVGElement;
+  /** How many pieces of glass are fitted with it. */
+  uses: number;
 }
 
 const selections = new Map<string, Selection>();
+// How many selections are kept for sizes no glass is using now: a lens that
+// comes back to a size it left finds its filter still built. One that's made
+// as its glass is fitted is used at once.
+const KEPT_SELECTIONS = 8;
+let selectionFilters = 0;
+const fittedSelections = new WeakMap<HTMLElement, Selection>();
+
+// Lets go of the ones no glass is using, oldest first: a filter holds its
+// three maps as data URLs, so one that's let go of is worth removing whole.
+function settleSelections(): void {
+  if (selections.size <= KEPT_SELECTIONS) return;
+  for (const [key, selection] of selections) {
+    if (selections.size <= KEPT_SELECTIONS) return;
+    if (selection.uses) continue;
+    selections.delete(key);
+    selection.node.remove();
+  }
+}
+
+function releaseSelection(selection: Selection): void {
+  selection.uses = Math.max(0, selection.uses - 1);
+  // Let go of now, but kept as the most recent for a lens come back to its size.
+  if (selections.get(selection.key) === selection) {
+    selections.delete(selection.key);
+    selections.set(selection.key, selection);
+  }
+  settleSelections();
+}
+
+// Holds what's fitted for as long as it's fitted: one still in use is never
+// let go of, however many sizes the page has been through.
+function holdSelection(element: HTMLElement, selection: Selection): void {
+  const last = fittedSelections.get(element);
+  if (last === selection) return;
+  // Taken before the one it replaces is let go of, so settling can't remove it.
+  selection.uses++;
+  fittedSelections.set(element, selection);
+  if (last) releaseSelection(last);
+  settleSelections();
+}
 
 function profile(bezel: number, thickness: number): { samples: Float32Array; maximum: number } {
   const samples = new Float32Array(128);
@@ -1148,8 +1212,7 @@ function profile(bezel: number, thickness: number): { samples: Float32Array; max
   return { samples, maximum };
 }
 
-function selectionMaps({ width, height, radius, exponent = 2 }: Shape) {
-  const density = Math.min(devicePixelRatio || 1, 2);
+function selectionMaps({ width, height, radius, exponent = 2 }: Shape, density: number) {
   const bezel = clamp(Math.min(width, height) * 0.12, 4, 10);
   const thickness = clamp(Math.min(width, height) * 0.2, 8, 24);
   const { samples, maximum } = profile(bezel, thickness);
@@ -1229,12 +1292,20 @@ function selectionMaps({ width, height, radius, exponent = 2 }: Shape) {
 // Chromium positions correctly when it repaints part of the glass.
 function selectionLens(shape: Shape): Selection {
   const { width, height } = shape;
-  const key = [width, height, shape.radius, shape.exponent ?? 2].join("-");
+  // The maps are drawn at the page's density, so a page moved to a display
+  // of another is drawn again rather than shown as it was.
+  const density = Math.min(devicePixelRatio || 1, 2);
+  const key = [width, height, shape.radius, shape.exponent ?? 2, density].join("-");
   const cached = selections.get(key);
-  if (cached) return cached;
+  if (cached) {
+    // Asked for again: kept to the end, where what's least recent is first.
+    selections.delete(key);
+    selections.set(key, cached);
+    return cached;
+  }
 
-  const { displacement, highlight, brightHighlight, scale } = selectionMaps(shape);
-  const id = `glisse-selection-${selections.size}`;
+  const { displacement, highlight, brightHighlight, scale } = selectionMaps(shape, density);
+  const id = `glisse-selection-${++selectionFilters}`;
   const box = { x: 0, y: 0, width, height };
   const filter = svg("filter", {
     id,
@@ -1268,7 +1339,14 @@ function selectionLens(shape: Shape): Selection {
   );
   container().append(filter);
 
-  const result = { filter: `url("#${id}")`, rim: `url("${highlight}")`, brightRim: `url("${brightHighlight}")` };
+  const result = {
+    key,
+    filter: `url("#${id}")`,
+    rim: `url("${highlight}")`,
+    brightRim: `url("${brightHighlight}")`,
+    node: filter,
+    uses: 0,
+  };
   selections.set(key, result);
   return result;
 }
@@ -1276,11 +1354,21 @@ function selectionLens(shape: Shape): Selection {
 function fitSelection(element: HTMLElement, filtered: boolean): void {
   const shape = shapeOf(element);
   if (!shape) return;
-  const { filter, rim, brightRim } = selectionLens(shape);
+  const selection = selectionLens(shape);
+  holdSelection(element, selection);
+  const { filter, rim, brightRim } = selection;
   if (filtered && flat(element)) element.style.removeProperty("--lg-filter");
   else if (filtered) element.style.setProperty("--lg-filter", filter);
   element.style.setProperty("--lg-rim", rim);
   element.style.setProperty("--lg-rim-bright", brightRim);
+}
+
+/** Lets go of what was fitted, for glass that is no longer fitted at all. */
+function releaseFitted(element: HTMLElement): void {
+  const selection = fittedSelections.get(element);
+  if (!selection) return;
+  fittedSelections.delete(element);
+  releaseSelection(selection);
 }
 
 // Rehearsals take turns, one control's at a time, so a page of controls

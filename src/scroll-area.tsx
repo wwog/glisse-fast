@@ -20,9 +20,9 @@ export interface ScrollAreaProps extends HTMLAttributes<HTMLDivElement> {
 /**
  * A view that scrolls under a bar, as a window's content does under its
  * toolbar on macOS: what passes behind the bar is blurred and faded down to
- * a line at the bar's foot, and the scroller starts below it. `className`
- * and `style` size the area; everything else, and the ref, is the view's
- * that scrolls.
+ * a line at the bar's foot, and the scroller runs the whole height of the
+ * area, so its bar reaches the top and the foot. `className` and `style`
+ * size the area; everything else, and the ref, is the view's that scrolls.
  */
 export const ScrollArea: ForwardRefExoticComponent<ScrollAreaProps & RefAttributes<HTMLDivElement>> = forwardRef<HTMLDivElement, ScrollAreaProps>(
   function ScrollArea({ bar, foot, className, style, children, ...props }, ref) {

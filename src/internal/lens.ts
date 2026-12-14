@@ -530,10 +530,20 @@ interface Encoded {
 }
 
 const encoded = new Map<string, Encoded>();
+// How many lens maps are kept: a page's glass, not every size one passes
+// through. Letting go of one costs only the drawing, as the filters drawn
+// from it hold the URLs it gave them, and the page's image cache keeps them
+// loaded for as long as they're used.
+const ENCODED = 64;
 
 function encode(key: string, draw: () => LensMap): Encoded | null {
   const cached = encoded.get(key);
-  if (cached) return cached;
+  if (cached) {
+    // Asked for again: kept to the end, where what's least recent is first.
+    encoded.delete(key);
+    encoded.set(key, cached);
+    return cached;
+  }
   const map = draw();
   const canvas = document.createElement("canvas");
   canvas.width = map.columns;
@@ -556,6 +566,7 @@ function encode(key: string, draw: () => LensMap): Encoded | null {
   let shape: string | undefined;
   const result: Encoded = { pull: png(packed), shape: () => (shape ??= png(map.shape)) };
   encoded.set(key, result);
+  if (encoded.size > ENCODED) encoded.delete(encoded.keys().next().value!);
   return result;
 }
 
@@ -1419,7 +1430,64 @@ export function createBackdropLens(glass: HTMLElement, options: LensOptions): Ba
   };
 }
 
-const backdrops = new Map<string, string>();
+interface Backdrop {
+  /** The key it's cached by. */
+  key: string;
+  name: string;
+  /** The filter the name stands for, whose maps it holds. */
+  filter: SVGElement;
+  /** How many pieces of glass are fitted with it. */
+  uses: number;
+}
+
+const backdrops = new Map<string, Backdrop>();
+// How many backdrop filters are kept for sizes no glass is using now: glass
+// that comes back to a size it left finds its filter still built.
+const KEPT_BACKDROPS = 8;
+let backdropFilters = 0;
+const heldBackdrops = new WeakMap<HTMLElement, Backdrop>();
+
+// Lets go of the ones no glass is using, oldest first: a filter holds its
+// maps as data URLs, so one that's let go of is worth removing whole.
+function settleBackdrops(): void {
+  if (backdrops.size <= KEPT_BACKDROPS) return;
+  for (const [key, backdrop] of backdrops) {
+    if (backdrops.size <= KEPT_BACKDROPS) return;
+    if (backdrop.uses) continue;
+    backdrops.delete(key);
+    backdrop.filter.remove();
+  }
+}
+
+function releaseBackdrop(backdrop: Backdrop): void {
+  backdrop.uses = Math.max(0, backdrop.uses - 1);
+  // Let go of now, but kept as the most recent for glass come back to its size.
+  if (backdrops.get(backdrop.key) === backdrop) {
+    backdrops.delete(backdrop.key);
+    backdrops.set(backdrop.key, backdrop);
+  }
+  settleBackdrops();
+}
+
+// Holds what's fitted for as long as it's fitted: one still in use is never
+// let go of, however many sizes the page has been through.
+function holdBackdrop(glass: HTMLElement, backdrop: Backdrop): void {
+  const last = heldBackdrops.get(glass);
+  if (last === backdrop) return;
+  // Taken before the one it replaces is let go of, so settling can't remove it.
+  backdrop.uses++;
+  heldBackdrops.set(glass, backdrop);
+  if (last) releaseBackdrop(last);
+  settleBackdrops();
+}
+
+/** Lets go of the backdrop `glass` was fitted with, as it's no longer fitted. */
+export function releaseBackdropLens(glass: HTMLElement): void {
+  const backdrop = heldBackdrops.get(glass);
+  if (!backdrop) return;
+  heldBackdrops.delete(glass);
+  releaseBackdrop(backdrop);
+}
 
 /**
  * Fits glass that bends its own backdrop, as only Chromium can: a lens's
@@ -1431,14 +1499,21 @@ export function fitBackdropLens(glass: HTMLElement, options: LensOptions, sized:
   if (!fitted) return;
   const { maps, key, shine, reach, dispersion, width, height } = fitted;
   const id = `${key}|${reach}|${dispersion}`;
-  let name = backdrops.get(id);
-  if (!name) {
+  let backdrop = backdrops.get(id);
+  if (backdrop) {
+    // Asked for again: kept to the end, where what's least recent is first.
+    backdrops.delete(id);
+    backdrops.set(id, backdrop);
+  } else {
     const built = graph([{ maps, shine }], false, false);
     place(built, [{ x: 0, y: 0, width, height, reach, dispersion, blur: 0 }], width, height, false);
-    name = `glisse-backdrop-${backdrops.size}`;
+    const name = `glisse-backdrop-${++backdropFilters}`;
     built.filter.id = name;
     container().append(built.filter);
-    backdrops.set(id, name);
+    backdrop = { key: id, name, filter: built.filter, uses: 0 };
+    backdrops.set(id, backdrop);
   }
-  glass.style.setProperty("--lg-filter", `url("#${name}") var(--lg-finish, saturate(1.5))`);
+  holdBackdrop(glass, backdrop);
+  settleBackdrops();
+  glass.style.setProperty("--lg-filter", `url("#${backdrop.name}") var(--lg-finish, saturate(1.5))`);
 }

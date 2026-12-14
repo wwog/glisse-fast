@@ -1,0 +1,41 @@
+[workspace]
+members = [
+    "crates/glass_theme",
+    "crates/glass_texture",
+    "crates/glass_render",
+    "crates/rubber_physics",
+    "crates/liquid_interaction",
+    "crates/liquid_components",
+    "apps/demo",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+gpui = "0.3.0"
+gpui_platform = { version = "0.3.0", default-features = false, features = ["runtime_shaders", "font-kit"] }
+web-time = "1.1"
+image = { version = "0.25.1", default-features = false, features = ["png"] }
+anyhow = "1.0"
+glass_theme = { path = "crates/glass_theme" }
+glass_texture = { path = "crates/glass_texture" }
+glass_render = { path = "crates/glass_render" }
+rubber_physics = { path = "crates/rubber_physics" }
+liquid_interaction = { path = "crates/liquid_interaction" }
+liquid_components = { path = "crates/liquid_components" }
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
