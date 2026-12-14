@@ -1,7 +1,9 @@
+import { parseColour } from "./colour";
 import { useEffect, useRef, type RefObject } from "react";
 
 import { useLayout } from "./layout";
 import {
+  boxUnits,
   createLens,
   edgeOf,
   fitBackdropLens,
@@ -20,7 +22,7 @@ import {
   type Read,
   type Shape,
 } from "./lens";
-import { createDrawnLens, drawsLens } from "./drawn";
+import { createDrawnLens, drawableBackground, drawsLens } from "./drawn";
 import { createOpticLens, drawsWhole } from "./optics";
 import { container, svg } from "./svg";
 
@@ -63,7 +65,7 @@ const clamp = (value: number, min: number, max: number) => Math.min(max, Math.ma
 const RIM_WIDTH = 1.22;
 const EDGE_WIDTH = 0.5;
 
-/** An sRGB colour, 0–255, with alpha 0–1. */
+/** An sRGB colour, all channels including alpha 0–1. */
 type Colour = readonly [number, number, number, number];
 
 /** The rim's light, white, over its edge line, at `density` pixels to the px. */
@@ -112,24 +114,11 @@ export function rimMap(
       const alpha = light + line;
       if (alpha <= 0) continue;
       const i = (row * columns + column) * 4;
-      for (let channel = 0; channel < 3; channel++) data[i + channel] = Math.round((255 * light + edge[channel]! * line) / alpha);
+      for (let channel = 0; channel < 3; channel++) data[i + channel] = Math.round((255 * (light + edge[channel]! * line)) / alpha);
       data[i + 3] = Math.round(255 * alpha);
     }
   }
   return { columns, rows, data };
-}
-
-// A CSS colour as sRGB and alpha, by the canvas's own parsing.
-function parseColour(context: CanvasRenderingContext2D, colour: string): Colour {
-  context.fillStyle = "#0000";
-  context.fillStyle = colour;
-  const value = String(context.fillStyle);
-  if (value.startsWith("#")) {
-    const [r, g, b] = [1, 3, 5].map((at) => parseInt(value.slice(at, at + 2), 16));
-    return [r!, g!, b!, 1];
-  }
-  const [r = 0, g = 0, b = 0, a = 1] = (value.match(/[\d.]+/g) ?? []).map(Number);
-  return [r, g, b, a];
 }
 
 // The light on a rim lit along it (--lg-rim-lit: along), as macOS draws it on
@@ -194,7 +183,6 @@ const rims = new Map<string, string>();
 // drawing, as each piece of glass keeps the URL it was given, and the page's
 // image cache keeps it loaded for as long as it's used.
 const RIMS = 128;
-let palette: CanvasRenderingContext2D | null | undefined;
 
 // The rim's picture for a shape, as a data URL: drawn once, and kept for the
 // next glass of that shape.
@@ -303,12 +291,11 @@ function swapRim(element: HTMLElement, url: string): void {
 function paintRim(element: HTMLElement, moving = false, kept = false, read?: Read): void {
   const style = read?.style ?? getComputedStyle(element);
   const shape = read ? read.shape : shapeOf(element, style);
-  palette ??= document.createElement("canvas").getContext("2d");
-  if (!shape || !palette) return;
+  if (!shape) return;
   const tuned = parseFloat(style.getPropertyValue("--lg-rim-shine"));
   const shine = Number.isFinite(tuned) ? clamp(tuned, 0, 1) : 0.13;
   // A rim lit along it has its edge drawn outside it, by styles.css.
-  const edge = style.getPropertyValue("--lg-rim-lit").trim() === "along" ? null : parseColour(palette, style.getPropertyValue("--lg-edge").trim() || "transparent");
+  const edge = style.getPropertyValue("--lg-rim-lit").trim() === "along" ? null : parseColour(style.getPropertyValue("--lg-edge").trim() || "transparent");
   const density = Math.min(devicePixelRatio || 1, 3);
   const url = (moving ? slicedRim : rimPicture)(shape, shine, edge, density);
   if (!url) return;
@@ -508,6 +495,7 @@ function refitIfChanged(element: HTMLElement): boolean {
 export const refractsBackdrop = (): boolean => /Chrom(?:e|ium)\//.test(navigator.userAgent);
 
 const MARK = "data-glisse-backdrop";
+const BOUNDARY = "data-glisse-backdrop-boundary";
 
 // What's seen of each content, measured once for all the glass asked in a frame.
 let boxes: Map<HTMLElement, DOMRect> | null = null;
@@ -673,6 +661,8 @@ export function findBackdrop(element: HTMLElement): HTMLElement | null {
   for (let node = element.parentElement; node && node !== document.documentElement; node = node.parentElement) {
     const found = [...node.querySelectorAll<HTMLElement>(`[${MARK}]`)].find(behind);
     if (found) return found;
+    // An opaque pane hides the wallpaper outside it. Keep its live backdrop.
+    if (node.hasAttribute(BOUNDARY)) break;
   }
   return null;
 }
@@ -755,7 +745,7 @@ export function onBackdropChange(found: () => void): () => void {
         tell();
       });
     });
-    watcher.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: [MARK, REFRACTION] });
+    watcher.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: [MARK, BOUNDARY, REFRACTION] });
     sizes = new ResizeObserver(() => {
       let changed = false;
       for (const [content, was] of sized) {
@@ -993,10 +983,14 @@ export function useRefraction(ref: RefObject<HTMLElement | null>, selection = fa
             whole !== element,
           );
     // A dialog opened over another has that one behind it, not the page's picture.
-    const behind = () =>
-      bendsBackdrop && !flat(element) && !element.hasAttribute("data-within") && !element.hasAttribute("data-shared") && !element.closest("dialog[data-over]")
-        ? findBackdrop(element)
-        : null;
+    const behind = () => {
+      if (!bendsBackdrop || flat(element) || element.hasAttribute("data-within") || element.hasAttribute("data-shared") || element.closest("dialog[data-over]")) return null;
+      const source = findBackdrop(element);
+      // WebKit reconstructs the rim on canvas. Keep native frost and the lit
+      // edge when the source needs CSS compositing. Other engines filter it live.
+      if (source && boxUnits() && !drawableBackground(getComputedStyle(source).backgroundImage)) return null;
+      return source;
+    };
     let source: HTMLElement | null = null;
     // Content it has left, which it may come to stand within again.
     let left: HTMLElement | null = null;

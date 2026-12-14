@@ -1,3 +1,4 @@
+import { parseColour } from "./colour";
 import { depthOf, flat, mask, outline, shapeOf, tuning, whenIdle, type Lens, type LensOptions, type Shape } from "./lens";
 
 // Glass over a picture, a video or a canvas draws all of itself. What's
@@ -521,31 +522,6 @@ function tick(): void {
   else ticking = requestAnimationFrame(tick);
 }
 
-const colours = new Map<string, [number, number, number, number]>();
-let swatch: CanvasRenderingContext2D | null | undefined;
-
-// A CSS colour as red, green, blue and alpha, each from 0 to 1.
-function parse(colour: string): [number, number, number, number] {
-  let parsed = colours.get(colour);
-  if (parsed) return parsed;
-  if (swatch === undefined) {
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 1;
-    swatch = canvas.getContext("2d", { willReadFrequently: true });
-  }
-  const pen = swatch;
-  if (!pen) return [0, 0, 0, 0];
-  pen.clearRect(0, 0, 1, 1);
-  pen.fillStyle = "#0000";
-  pen.fillStyle = colour;
-  pen.fillRect(0, 0, 1, 1);
-  const [r = 0, g = 0, b = 0, a = 0] = pen.getImageData(0, 0, 1, 1).data;
-  parsed = [r / 255, g / 255, b / 255, a / 255];
-  if (colours.size > 64) colours.clear();
-  colours.set(colour, parsed);
-  return parsed;
-}
-
 /** Whether glass over `source` draws all of itself: it's a picture, a video or a canvas, and there's WebGL 2. */
 export const drawsWhole = (source: HTMLElement): source is Media => MEDIA.test(source.tagName) && !!stage();
 
@@ -762,7 +738,7 @@ export function createOpticLens(glass: HTMLElement, media: Media | null, options
         const its = each.getBoundingClientRect();
         if (!its.width || !its.height) continue;
         const look = getComputedStyle(each);
-        const [r, g, b, a] = parse(look.backgroundColor);
+        const [r, g, b, a] = parseColour(look.backgroundColor);
         const alpha = a * (parseFloat(look.opacity) || 0);
         if (alpha <= 0) continue;
         const grown = each.offsetWidth ? its.width / each.offsetWidth : 1;
@@ -845,7 +821,7 @@ export function createOpticLens(glass: HTMLElement, media: Media | null, options
       gl.uniform1f(set.saturation, saturation);
       gl.uniform1f(set.gain, gain);
       gl.uniform3f(set.light, 1.5 * density, tune?.rim ?? 0, Math.max(1.5 * density, 0.07 * Math.min(width, height)));
-      gl.uniform4f(set.tint, ...parse(tint));
+      gl.uniform4f(set.tint, ...parseColour(tint));
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       if (canvas.width !== width || canvas.height !== height) {

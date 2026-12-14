@@ -1,3 +1,4 @@
+import { parseColour } from "./colour";
 import { boxUnits, lensField, shapeOf, tuning, type Lens, type LensOptions, type Shape } from "./lens";
 import { finishOf } from "./optics";
 
@@ -383,15 +384,22 @@ function drawing(element: SVGSVGElement, style: CSSStyleDeclaration): string {
 
 const transparent = (colour: string) => colour === "transparent" || /,\s*0\)$|\/\s*0\)$/.test(colour);
 
+// Drawing just the bottom layer of a wallpaper puts a different colour around
+// the live centre of the glass. Leave the entire composite to the browser.
+export function drawableBackground(image: string): boolean {
+  return image === "none" || (/^(?:linear-gradient|url)\(/.test(image) && split(image).length === 1);
+}
+
 // An element's own background and, if it's an image, video or canvas, what it shows.
 function boxes(element: Element, style: CSSStyleDeclaration, alpha: number, changed: () => void, pieces: Piece[]): void {
   const radius = parseFloat(style.borderTopLeftRadius) || 0;
   const colour = style.backgroundColor;
-  const layer = split(style.backgroundImage).at(-1)!;
-  const url = /^url\(["']?(.*?)["']?\)$/.exec(layer)?.[1];
+  const layer = style.backgroundImage;
+  const supported = drawableBackground(layer);
+  const url = supported && /^url\(["']?(.*?)["']?\)$/.exec(layer)?.[1];
   const picture = url ? image(url, changed) : null;
   const filled = !transparent(colour);
-  if (filled || layer !== "none") {
+  if (supported && (filled || layer !== "none")) {
     const size = style.backgroundSize.split(",").at(-1)!.trim();
     const position = style.backgroundPosition.split(",").at(-1)!.trim();
     pieces.push({
@@ -781,19 +789,6 @@ function tick(): void {
 
 const fields = new Map<string, ReturnType<typeof lensField>>();
 
-// A CSS colour as red, green, blue and alpha, each from 0 to 1.
-function parse(pen: CanvasRenderingContext2D, colour: string): [number, number, number, number] {
-  pen.fillStyle = "#0000";
-  pen.fillStyle = colour;
-  const value = String(pen.fillStyle);
-  if (value.startsWith("#")) {
-    const [r, g, b] = [1, 3, 5].map((at) => parseInt(value.slice(at, at + 2), 16) / 255);
-    return [r!, g!, b!, 1];
-  }
-  const [r = 0, g = 0, b = 0, a = 1] = (value.match(/[\d.]+/g) ?? []).map(Number);
-  return [r / 255, g / 255, b / 255, a];
-}
-
 /**
  * Makes `glass` a lens over `content` that draws its own bent rim, in a
  * canvas kept inside it, under everything else it holds. It follows the
@@ -895,7 +890,7 @@ export function createDrawnLens(glass: HTMLElement, content: HTMLElement, option
 
       // What's under the glass, as the page lays it out: all the content,
       // painted once, or what's under the glass and a margin round it.
-      const { gl, pen } = on;
+      const { gl } = on;
       let under: WebGLTexture;
       let span: [number, number];
       let origin: [number, number];
@@ -974,7 +969,7 @@ export function createDrawnLens(glass: HTMLElement, content: HTMLElement, option
       gl.bindTexture(gl.TEXTURE_2D, seen);
       gl.uniform1f(on.finish.at.saturation!, saturation);
       gl.uniform1f(on.finish.at.gain!, gain);
-      gl.uniform4f(on.finish.at.tint!, ...parse(pen, tint));
+      gl.uniform4f(on.finish.at.tint!, ...parseColour(tint));
       gl.drawArrays(gl.TRIANGLES, 0, 3);
 
       if (canvas.width !== width || canvas.height !== height) {
