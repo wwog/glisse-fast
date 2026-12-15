@@ -1,8 +1,0 @@
-[package]
-name = "glass_texture"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-
-[dependencies]
-glass_theme.workspace = true
