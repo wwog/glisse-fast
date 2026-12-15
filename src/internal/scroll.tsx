@@ -1,4 +1,5 @@
-import { type ReactNode, type RefObject, useEffect } from "react";
+import { type ReactNode, type RefObject } from "react";
+import { useLayout } from "./layout";
 import { boxUnits } from "./lens";
 import { container, svg } from "./svg";
 
@@ -116,7 +117,8 @@ export function soften(id: string, foot = false): { filter: SVGElement; fit(band
  * the view, inside the `.lg-scroll` around it.
  */
 export function ScrollEdges({ view, bar = false, foot = false }: { view: RefObject<HTMLElement | null>; bar?: boolean; foot?: boolean }): ReactNode {
-  useEffect(() => {
+  // Install the mask before the first paint, including when a route remounts.
+  useLayout(() => {
     const element = view.current;
     const around = element?.parentElement;
     const edge = around?.querySelector<HTMLElement>(":scope > .lg-scroll-edge");
@@ -192,7 +194,12 @@ export function ScrollEdges({ view, bar = false, foot = false }: { view: RefObje
       const beneath = scrolls && below ? parseFloat(getComputedStyle(below).height) || 0 : 0;
       const width = around.clientWidth;
       const next = scrolls ? `${band} ${beneath} ${width} ${element.scrollHeight} ${element.clientHeight}` : "";
-      if (next === state) return;
+      // A parent can restore scrollTop in its layout effect without resizing
+      // the view. Recheck on the first ResizeObserver delivery before paint.
+      if (next === state) {
+        if (scrolls) scrolled();
+        return;
+      }
       state = next;
       if (scrolls) {
         // Each is set only when it changes: set again at every width of a view

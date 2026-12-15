@@ -2425,7 +2425,7 @@ button.lg-sheet-handle:focus-visible {
   --lg-edge-mask: linear-gradient(to bottom, #000 calc(var(--lg-edge-end) - 40%), transparent var(--lg-edge-end));
   position: absolute;
   inset: 0;
-  opacity: var(--lg-edge-top);
+  opacity: calc(var(--lg-edge-top) * var(--lg-scroll-opacity, 1));
   -webkit-backdrop-filter: blur(var(--lg-edge-blur));
   backdrop-filter: blur(var(--lg-edge-blur));
   -webkit-mask-image: var(--lg-edge-mask);
@@ -2434,14 +2434,14 @@ button.lg-sheet-handle:focus-visible {
 
 .lg-scroll-edge[data-foot] > i {
   --lg-edge-mask: linear-gradient(to top, #000 calc(var(--lg-edge-end) - 40%), transparent var(--lg-edge-end));
-  opacity: var(--lg-edge-bottom);
+  opacity: calc(var(--lg-edge-bottom) * var(--lg-scroll-opacity, 1));
 }
 
 .lg-scroll-edge:not([data-bar], [data-foot])::after {
   content: "";
   position: absolute;
   inset: 0;
-  opacity: calc(0.7 * var(--lg-edge-top));
+  opacity: calc(0.7 * var(--lg-edge-top) * var(--lg-scroll-opacity, 1));
   background: linear-gradient(to bottom, var(--lg-scroll-around), transparent 90%);
 }
 
@@ -2540,6 +2540,12 @@ button.lg-sheet-handle:focus-visible {
 /* A view that scrolls under a bar of the window's (see ScrollArea). */
 .lg-scroll-area {
   flex: 1;
+}
+
+/* Fade the content and individual blur layers together. Fading an ancestor
+   changes WebKit's backdrop root at opacity 1, switching what the edges blur. */
+.lg-scroll-area > :is(.lg-scroll-view, .lg-scroller) {
+  opacity: var(--lg-scroll-opacity, 1);
 }
 
 .lg-scroll-view {
