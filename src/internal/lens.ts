@@ -18,13 +18,10 @@ import { container, svg } from "./svg";
 // a thicker track inside its thumb: the stand-in is filtered to show only
 // within the lens, and what it replaces is hidden there.
 //
-// The map is greys, one for each direction of pull, each displaced by in a
-// pass of its own. On a wide-gamut display Chrome converts a map's colours to
-// the display's before displacing by them, so a coloured map, with the pull
-// across in red and down in green, bends a pull straight down sideways too,
-// and differently from one straight up. Greys come through unchanged, and
-// alpha isn't converted at all, so each pass reads its own grey and takes the
-// other direction from an alpha of one half, which is no pull.
+// Ordinary lenses pack both directions of pull and their light into a
+// single texture. A fringe packs both directions of each ray on sRGB screens.
+// On wider gamuts, separate greys keep colour conversion from mixing them.
+// Each pass gets the other direction from half alpha, which is no pull.
 //
 // WebKit (Safari, and every browser on iOS) draws an SVG filter on HTML only
 // in bounding-box units, where it scales a displacement by the box's width
@@ -49,7 +46,7 @@ export interface LensOptions {
   shine?: number;
   /** Width of the lit edge, in px, if not the page's. */
   edgeWidth?: number;
-  /** How much further red bends than blue: at 1, a fifth further. */
+  /** How much further red bends than blue: at 1, a fifth further. With a `fringe`, how many times that its colours split. */
   dispersion: number;
   /** A custom property on the glass that, when set, overrides the dispersion. */
   dispersionProperty?: string;
@@ -74,7 +71,7 @@ export interface LensOptions {
    * (see `graph`), so its edges fringe as through glass.
    */
   ink?: boolean;
-  /** Softens what the rim bends, as iOS's tab bar lens does, by a Gaussian blur of this deviation in px. */
+  /** Softens what the rim bends, as iOS's tab bar lens does, by a Gaussian blur of this deviation in px. A lens with a `fringe` blurs that before it's bent. */
   blur?: number;
   /**
    * Bends as light does through a rounded bezel `depth` wide, at most
@@ -84,6 +81,23 @@ export interface LensOptions {
    * share of the bezel's width, and `dome` and `splay` aren't used.
    */
   bezel?: boolean;
+  /**
+   * Bends as iOS's glass does, by curves laid over one another: each pulls
+   * straight in from the rim, `pull` at the very edge and nothing `depth` in,
+   * along a quarter circle, both as shares of the lens's shorter side. One
+   * that's negative pushes out. The strength is then twice what they come to
+   * at the edge, and `depth`, `dome` and `splay` aren't used.
+   */
+  curves?: readonly (readonly [pull: number, depth: number])[];
+  /**
+   * Splits colours as iOS's glass does, after it bends: not across the rim,
+   * as `dispersion` alone does, but along it, `apart` from each of the
+   * spectrum's seven to the next at the very edge, and nothing `depth` in,
+   * both as shares of the lens's shorter side. For what's behind a lens, not
+   * ink: its colours share their alpha, and split as far they'd darken what
+   * they're over. Not in bounding-box units, either.
+   */
+  fringe?: readonly [apart: number, depth: number];
   /** The most `depth` comes to, in px, when it's a share of the lens. */
   maxDepth?: number;
   /**
@@ -281,6 +295,8 @@ const BEZEL = (() => {
   return samples.map((sample) => sample / most);
 })();
 
+const quarter = (t: number) => 1 - Math.sqrt((2 - t) * t);
+
 function bezel(t: number): number {
   const at = clamp(t, 0, 1) * (BEZEL.length - 1);
   const lower = Math.floor(at);
@@ -312,14 +328,22 @@ function puller(shape: Shape, options: LensOptions): (x: number, y: number, pull
   const exponent = shape.exponent ?? 2;
   const depth = depthOf(shape, options);
 
-  if (options.bezel) {
+  if (options.bezel || options.curves) {
+    const side = Math.min(shape.width, shape.height);
+    const curves = options.curves?.map(([by, deep]) => [by, deep * side] as const);
+    const edge = curves?.reduce((sum, [by]) => sum + by, 0) ?? 1;
+    // How far it bends this far in, as a share of what it does at the edge.
+    const bend = curves
+      ? (inside: number) => curves.reduce((sum, [by, deep]) => sum + (inside < deep ? by * quarter(inside / deep) : 0), 0) / edge
+      : (inside: number) => bezel(inside / depth);
+    const reach = curves ? Math.max(...curves.map(([, deep]) => deep)) : depth;
     // The way in from the rim, turned smoothly round each corner: that of a
     // rim whose corners are at least as round as the bezel is wide.
-    const round = clamp(Math.max(radius, depth), 0, Math.min(halfWidth, halfHeight));
+    const round = clamp(Math.max(radius, curves ? 0 : depth), 0, Math.min(halfWidth, halfHeight));
     return (x, y, pull) => {
       pull.edge = distance(x, y, halfWidth, halfHeight, radius, exponent);
       pull.x = pull.y = pull.amount = 0;
-      if (pull.edge >= 0 || depth <= 0 || -pull.edge >= depth) return;
+      if (pull.edge >= 0 || reach <= 0 || -pull.edge >= reach) return;
       const qx = Math.abs(x) - halfWidth + round;
       const qy = Math.abs(y) - halfHeight + round;
       if (qx > 0 && qy > 0) {
@@ -333,7 +357,12 @@ function puller(shape: Shape, options: LensOptions): (x: number, y: number, pull
         pull.y = (Math.sign(y) * towardsY) / length;
       } else if (qx > qy) pull.x = Math.sign(x);
       else pull.y = Math.sign(y);
-      pull.amount = bezel(-pull.edge / depth);
+      const amount = bend(-pull.edge);
+      if (amount < 0) {
+        pull.x = -pull.x;
+        pull.y = -pull.y;
+      }
+      pull.amount = Math.abs(amount);
     };
   }
 
@@ -398,12 +427,47 @@ export interface LensMap {
   light: Uint8ClampedArray;
   /** Greys of how much the rim bends, lightest at the rim, with alpha covering the lens's whole shape. */
   shape: Uint8ClampedArray;
+  /** Greys of where each of a `fringe`'s rays is from, across and then down: 128 is none, lighter is from the right, or from below. */
+  rays?: [Uint8ClampedArray, Uint8ClampedArray][];
+}
+
+// Which way iOS's glass splits colours round its rim, traced off iOS 26.1's
+// tab bar and segmented control: to the right along the bottom, down the
+// right side, to the left along the top and up the left side, turned by the
+// 15 degrees UIKit gives it.
+const TURN = Math.PI / 12;
+
+/** Which way red splits from blue at a point, and how far, as a share of the most. */
+export function fringeAt(x: number, y: number, shape: Shape, depth: number): [x: number, y: number] {
+  edgeOf(x, y, shape.width / 2, shape.height / 2, shape.radius, shape.exponent ?? 2, measured);
+  const { distance: edge } = measured;
+  if (edge >= 0 || -edge >= depth) return [0, 0];
+  const amount = 1 + edge / depth;
+  const way = Math.PI / 2 - Math.atan2(Math.sign(y) * measured.y, Math.sign(x) * measured.x) + TURN;
+  return [Math.cos(way) * amount, Math.sin(way) * amount];
 }
 
 const NEUTRAL = new Uint32Array(1);
 new Uint8ClampedArray(NEUTRAL.buffer).set([128, 128, 128, 255]);
 const NEUTRAL_CLEAR = new Uint32Array(1);
 new Uint8ClampedArray(NEUTRAL_CLEAR.buffer).set([128, 128, 128, 0]);
+
+/** The rays a lens with a `fringe` splits into, and how far each goes, in px. */
+export interface Rays {
+  /** How far the lens bends at its rim. */
+  bend: number;
+  /** How far apart two rays next to each other are at the rim. */
+  apart: number;
+  /** How many steps from the middle each ray is. */
+  steps: readonly number[];
+  /** What part of the pixel each is from, in px, across and down. */
+  from: readonly (readonly [number, number])[];
+  /** How near the edge of the lens's box one may land: a browser gives a lens nothing past it. */
+  room: number;
+}
+
+/** The furthest any of them goes, which its maps' white stands for. */
+export const furthest = ({ bend, apart, steps }: Rays): number => bend + Math.max(...steps) * apart + 1;
 
 /**
  * Draws a lens's map, after Aave's: within a band about `depth` wide around
@@ -415,22 +479,21 @@ new Uint8ClampedArray(NEUTRAL_CLEAR.buffer).set([128, 128, 128, 0]);
  * a byte, and WebKit, which stretches the map across a long box, would
  * otherwise shift the middle by a pixel.
  */
-export function lensMap(shape: Shape, options: LensOptions, light: Light, density: number): LensMap {
+export function lensMap(shape: Shape, options: LensOptions, light: Light, density: number, rays?: Rays, withShape = true): LensMap {
   const { width, height } = shape;
   const halfWidth = width / 2;
   const halfHeight = height / 2;
   const columns = Math.max(1, Math.round(width * density));
   const rows = Math.max(1, Math.round(height * density));
-  const pullAcross = new Uint8ClampedArray(columns * rows * 4);
-  const pullDown = new Uint8ClampedArray(columns * rows * 4);
-  const caught = new Uint8ClampedArray(columns * rows * 4);
-  const shapeMask = new Uint8ClampedArray(columns * rows * 4);
-  // Everywhere the rim doesn't reach, each map is the same byte: nothing is
-  // pulled, nothing is caught, and the lens's shape is whole. Laid down in
-  // whole words, and read over only where it changes.
-  new Uint32Array(pullAcross.buffer).fill(NEUTRAL[0]!);
-  new Uint32Array(pullDown.buffer).fill(NEUTRAL[0]!);
-  new Uint32Array(caught.buffer).fill(NEUTRAL_CLEAR[0]!);
+  // Lay down neutral pixels in whole words, including outside rounded corners.
+  const neutral = (word = NEUTRAL[0]!) => new Uint8ClampedArray(new Uint32Array(columns * rows).fill(word).buffer);
+  const pullAcross = neutral();
+  const pullDown = neutral();
+  const caught = neutral(NEUTRAL_CLEAR[0]!);
+  const shapeMask = new Uint8ClampedArray(withShape ? columns * rows * 4 : 0);
+  const rayMaps = rays?.steps.map((): [Uint8ClampedArray, Uint8ClampedArray] => [neutral(), neutral()]);
+  const most = rays ? furthest(rays) : 1;
+  const fringeDepth = (options.fringe?.[1] ?? 0) * Math.min(width, height);
 
   const pullAt = puller(shape, options);
   const pull: Pull = { edge: 0, x: 0, y: 0, amount: 0 };
@@ -466,15 +529,37 @@ export function lensMap(shape: Shape, options: LensOptions, light: Light, densit
       if (edge >= 0) continue;
       const away = -edge;
       // Smoothed over the last pixel at the edge.
-      shapeMask[i + 3] = away >= 1 ? 255 : Math.round(255 * away);
+      if (withShape) shapeMask[i + 3] = away >= 1 ? 255 : Math.round(255 * away);
       const falloff = pull.amount;
       if (falloff > 0) {
-        const grey = Math.round(255 * falloff);
-        shapeMask[i] = shapeMask[i + 1] = shapeMask[i + 2] = grey;
+        if (withShape) {
+          const grey = Math.round(255 * falloff);
+          shapeMask[i] = shapeMask[i + 1] = shapeMask[i + 2] = grey;
+        }
         pullAcross[i] = pullAcross[i + 1] = pullAcross[i + 2] = Math.round((0.5 - 0.5 * pull.x * falloff) * 255);
         pullDown[i] = pullDown[i + 1] = pullDown[i + 2] = Math.round((0.5 - 0.5 * pull.y * falloff) * 255);
       }
-      const bend = Math.min(1, falloff * 20, away);
+      let bend = bends(pull);
+      // A fringe can reach beyond the bend. Draw its rays before skipping
+      // pixels that catch no light.
+      if (rays && rayMaps) {
+        const [dx, dy] = fringeAt(x, y, shape, fringeDepth);
+        const fromX = x - pull.x * falloff * rays.bend;
+        const fromY = y - pull.y * falloff * rays.bend;
+        const left = Math.min(x, rays.room - halfWidth);
+        const right = Math.max(x, halfWidth - rays.room);
+        const top = Math.min(y, rays.room - halfHeight);
+        const bottom = Math.max(y, halfHeight - rays.room);
+        for (let n = 0; n < rayMaps.length; n++) {
+          const [across, down] = rayMaps[n]!;
+          const step = rays.steps[n]! * rays.apart;
+          const atX = clamp(fromX + dx * step + rays.from[n]![0], left, right);
+          const atY = clamp(fromY + dy * step + rays.from[n]![1], top, bottom);
+          across[i] = across[i + 1] = across[i + 2] = Math.round((0.5 + (0.5 * (atX - x)) / most) * 255);
+          down[i] = down[i + 1] = down[i + 2] = Math.round((0.5 + (0.5 * (atY - y)) / most) * 255);
+        }
+        bend = Math.max(bend, Math.min(1, Math.hypot(dx, dy) * 20, away));
+      }
       if (bend > 0) caught[i + 3] = Math.round(255 * bend);
       // Too little bend to lift the light's grey by a byte, and too far in for
       // its line: nothing here but the shape, already laid down.
@@ -486,7 +571,7 @@ export function lensMap(shape: Shape, options: LensOptions, light: Light, densit
       if (amount > 0) caught[i] = caught[i + 1] = caught[i + 2] = Math.round(127 * amount + 128);
     }
   }
-  return { columns, rows, across: pullAcross, down: pullDown, light: caught, shape: shapeMask };
+  return { columns, rows, across: pullAcross, down: pullDown, light: caught, shape: shapeMask, rays: rayMaps };
 }
 
 /**
@@ -517,16 +602,19 @@ export function lensField(shape: Shape, options: LensOptions, density: number): 
   return { columns, rows, data };
 }
 
+/** A ray's two pulls, packed in red and green or kept as separate greys. */
+type RayTexture = string | [across: string, down: string];
+
 /** A lens's texture, packed, and its shape, drawn only where a filter needs it. */
 interface Encoded {
   /**
-   * One PNG: the pull across in red, the pull down in green, the light in
-   * blue, and how far the lens bends at all in alpha. A filter splits these
-   * in place, so four maps cost one encode and one decode.
+   * One PNG with light in blue and coverage in alpha. Without a fringe
+   * it also holds the pull across in red and down in green.
    */
   pull: string;
-  /** The lens's shape: its grey where the rim bends, and its alpha inside the lens. Drawn on first asking. */
-  shape(): string;
+  /** Only a stand-in or a weighted blur needs the shape. */
+  shape?: string;
+  rays?: RayTexture[];
 }
 
 const encoded = new Map<string, Encoded>();
@@ -535,40 +623,82 @@ const encoded = new Map<string, Encoded>();
 // from it hold the URLs it gave them, and the page's image cache keeps them
 // loaded for as long as they're used.
 const ENCODED = 64;
+// Also bound the URLs themselves: seven pairs of rays can cost much more
+// than one ordinary map. Allow two bytes per character for the strings.
+const URL_BUDGET = 8 * 1024 * 1024;
+let urlBytes = 0;
 
-function encode(key: string, draw: () => LensMap): Encoded | null {
+function bytesOf(maps: Encoded): number {
+  let length = maps.pull.length + (maps.shape?.length ?? 0);
+  for (const ray of maps.rays ?? []) length += typeof ray === "string" ? ray.length : ray[0].length + ray[1].length;
+  return 2 * length;
+}
+
+// Encoding is synchronous. Keep one working bitmap, never a canvas and
+// ImageData per cached lens. Resize the shrinking side first.
+let canvas: HTMLCanvasElement | undefined;
+let pixels: ImageData | undefined;
+
+function encode(key: string, withShape: boolean, packRays: boolean, draw: () => LensMap): Encoded | null {
   const cached = encoded.get(key);
-  if (cached) {
+  if (cached && (!withShape || cached.shape)) {
     // Asked for again: kept to the end, where what's least recent is first.
     encoded.delete(key);
     encoded.set(key, cached);
     return cached;
   }
   const map = draw();
-  const canvas = document.createElement("canvas");
-  canvas.width = map.columns;
-  canvas.height = map.rows;
-  const context = canvas.getContext("2d", { willReadFrequently: true });
+  const target = (canvas ??= document.createElement("canvas"));
+  if (target.width !== map.columns || target.height !== map.rows) pixels = undefined;
+  if (target.height > map.rows) target.height = map.rows;
+  if (target.width !== map.columns) target.width = map.columns;
+  if (target.height !== map.rows) target.height = map.rows;
+  const context = target.getContext("2d", { willReadFrequently: true });
   if (!context) return null;
-  const image = context.createImageData(map.columns, map.rows);
+  const image = (pixels ??= context.createImageData(map.columns, map.rows));
   const png = (data: Uint8ClampedArray) => {
     image.data.set(data);
     context.putImageData(image, 0, 0);
-    return canvas.toDataURL();
+    return target.toDataURL();
   };
-  const packed = new Uint8ClampedArray(map.columns * map.rows * 4);
-  for (let i = 0; i < packed.length; i += 4) {
-    packed[i] = map.across[i]!;
-    packed[i + 1] = map.down[i]!;
-    packed[i + 2] = map.light[i]!;
-    packed[i + 3] = map.light[i + 3]!;
+  const { light } = map;
+  if (!cached && !map.rays) {
+    for (let i = 0; i < light.length; i += 4) {
+      light[i] = map.across[i]!;
+      light[i + 1] = map.down[i]!;
+    }
   }
-  let shape: string | undefined;
-  const result: Encoded = { pull: png(packed), shape: () => (shape ??= png(map.shape)) };
+  const result: Encoded = cached ?? {
+    pull: png(light),
+    rays: map.rays?.map(([across, down]): RayTexture => {
+      if (!packRays) return [png(across), png(down)];
+      // Both maps are opaque. Reuse the first buffer and retain every byte
+      // of the second direction, including the neutral pixels at the corners.
+      for (let i = 0; i < across.length; i += 4) across[i + 1] = down[i]!;
+      return png(across);
+    }),
+  };
+  // A later stand-in can ask for a plain lens's mask. Reuse its PNGs and
+  // add the mask then, without keeping the raw pixels alive in the meantime.
+  if (cached) {
+    urlBytes -= bytesOf(cached);
+    encoded.delete(key);
+  }
+  if (withShape) result.shape = png(map.shape);
+  const bytes = bytesOf(result);
+  if (bytes > URL_BUDGET) return result;
   encoded.set(key, result);
-  if (encoded.size > ENCODED) encoded.delete(encoded.keys().next().value!);
+  urlBytes += bytes;
+  while (encoded.size > ENCODED || urlBytes > URL_BUDGET) {
+    const oldest = encoded.keys().next().value!;
+    urlBytes -= bytesOf(encoded.get(oldest)!);
+    encoded.delete(oldest);
+  }
   return result;
 }
+
+/** How far glass softens what's behind it unless `--lg-blur` says, in px, as iOS 26.1's bars do. styles.css has it too. */
+export const FROST = 2;
 
 /** WebKit needs filters in bounding-box units. */
 export const boxUnits = (): boolean =>
@@ -576,13 +706,41 @@ export const boxUnits = (): boolean =>
 
 const CHANNELS = ["1 0 0 0 0  0 0 0 0 0  0 0 0 0 0", "0 0 0 0 0  0 1 0 0 0  0 0 0 0 0", "0 0 0 0 0  0 0 0 0 0  0 0 1 0 0"];
 
+// iOS splits what its glass bends into seven, each a step further along the
+// rim, and gives red, green and blue these shares of them, read off a hard
+// edge through iOS 26.1's tab bar lens: blue from one end, red from the other
+// and green from the middle.
+//
+// Chromium bends each point to one pixel, the nearest, so as a lens gives by a
+// fraction of a pixel a hard edge behind it, like its bar's, hops a whole one
+// and back, a colour at a time: it blinks. iOS blends the pixels either side,
+// which keeps an edge both sharp and still. So each of the seven is from its
+// own part of the pixel too, a quarter of one apart, over a page blurred first
+// by less than a pixel. Red's and blue's are the same ones, so an edge that
+// isn't split has no colour: down it, for each across it, by how many steps
+// from the middle they are.
+const CORNERS = [1, 3, 0, 2];
+
+const STEPS = [-3, -2, -1, 0, 1, 2, 3];
+const SPECTRUM = [
+  [0, 0, 0, 0.27, 0.12, 0.24, 0.37],
+  [0, 0.08, 0.16, 0.52, 0.16, 0.08, 0],
+  [0.37, 0.24, 0.12, 0.27, 0, 0, 0],
+];
+
 /** One lens's part of a filter. */
 interface Part {
+  /** The last placement belongs to the filter, which may outlive a press. */
+  last?: Placed;
   /** Everything kept to the lens's box: its placed maps, and the passes that bend through them. */
   boxed: SVGElement[];
-  /** Each colour's pass across, then down. */
-  rays: [SVGElement, SVGElement][];
-  /** The blur over what the rim bends, if any, sized in place(). */
+  /** Each colour's pass across, then down: twice over where the bend is smoothed. */
+  rays: [SVGElement, SVGElement][][];
+  /** How much further than the bend each of a colour's rays goes, in half device pixels at the rim. */
+  taps: readonly number[];
+  /** Each ray's pass across, then down, for a lens with a fringe, whose maps say how far apart they go. */
+  fringes: [across: SVGElement, down: SVGElement][];
+  /** The blur over what the rim bends, or over the content before it's bent, if any, sized in place(). */
   soften?: SVGElement;
   /** Sets the light on the rim to this share of its strength, if the filter lights it. */
   light?: (share: number) => void;
@@ -602,6 +760,22 @@ function spread(k: number): SVGElement[] {
     sum(`light-${k}-01`, `light-${k}-2`, 1, 1, `spread-${k}`),
     matrix(`spread-${k}`, "3 0 0 0 0  0 3 0 0 0  0 0 3 0 0  0 0 0 1 0", `bent-${k}`),
   ];
+}
+
+// The rays of lens k's fringe added up, a share of each for each colour. They're
+// added as opaque, so that none is scaled down and back up, which tints a plain
+// page, and what they come to then takes the alpha of the middle one.
+function blended(k: number): SVGElement[] {
+  const steps = STEPS.map((_, n) => {
+    const row = (i: number) => `${[0, 1, 2].map((c) => (c === i ? SPECTRUM[i]![n] : 0)).join(" ")} 0 0`;
+    return matrix(`of-${k}-${n}`, `${row(0)}  ${row(1)}  ${row(2)}  0 0 0 0 1`, `share-${k}-${n}`);
+  });
+  let at = `share-${k}-0`;
+  for (let n = 1; n < STEPS.length; n++) {
+    steps.push(sum(at, `share-${k}-${n}`, 1, 1, `shares-${k}-${n}`));
+    at = `shares-${k}-${n}`;
+  }
+  return [...steps, svg("feComposite", { in: at, in2: `of-${k}-${STEPS.indexOf(0)}`, operator: "in", result: `bent-${k}` })];
 }
 
 // Lens k's rays added up as ink (see graph): with alpha M, the most any colour
@@ -653,6 +827,9 @@ function inked(k: number, page: Ink): SVGElement[] {
 interface Graph {
   filter: SVGElement;
   parts: Part[];
+  across?: number;
+  down?: number;
+  pixel?: number;
 }
 
 /** How a lens bends and lights what's under it, as its filter needs. */
@@ -661,6 +838,8 @@ interface Bend {
   shine: number;
   ink?: Ink;
   blur?: number;
+  /** Whether it blurs as much wherever it bends, to smooth what it bends, rather than most at the rim. */
+  evenly?: boolean;
 }
 
 // A filter that leaves the content as it is but for each lens's rim, where
@@ -687,73 +866,123 @@ function graph(lenses: Bend[], box: boolean, standIn: boolean): Graph {
   }
 
   const single = lenses.length === 1;
-  const parts = lenses.map(({ maps, shine, blur, ink }, k): Part => {
+  const parts = lenses.map(({ maps, shine, blur, evenly, ink }, k): Part => {
     // What's merged across lenses keeps a plain name when there's one lens.
     const merged = (name: string) => (single ? name : `${name}-${k}`);
     const image = (href: string, result: string) => svg("feImage", { href, preserveAspectRatio: "none", result });
-    // One texture holds every pull and the light: red across, green down,
-    // blue the light, alpha where the lens bends at all. Each pass takes what
-    // it reads from it, and the browser decodes the picture once. The shape
-    // is a second picture, for the few filters that cut to it.
-    const boxed = [image(maps.pull, `across-${k}`), image(maps.pull, `down-${k}`), image(maps.pull, merged("raw"))];
-    if (standIn) boxed.push(image(maps.shape(), merged("shape")));
+    const fringed = maps.rays;
+    const raw = merged("raw");
+    const shape = merged("shape");
+    const boxed = [image(maps.pull, raw)];
+    if (fringed) boxed.push(svg("feFlood", { "flood-color": "rgb(128, 128, 128)", result: `neutral-${k}` }));
+    // A stand-in and the blur at its edge use the same mask.
+    if (standIn || (blur && !fringed)) boxed.push(image(maps.shape!, shape));
     filter.append(...boxed);
 
-    // Each pull, with an alpha of one half for the direction it doesn't pull
-    // in: across as it's packed, down brought from green to red.
-    filter.append(
-      svg("feColorMatrix", {
-        in: `across-${k}`,
-        type: "matrix",
-        values: "1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0 0.5",
-        result: `across-pull-${k}`,
-      }),
-      svg("feColorMatrix", {
-        in: `down-${k}`,
-        type: "matrix",
-        values: "0 1 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0 0.5",
-        result: `down-pull-${k}`,
-      }),
-    );
+    // Ordinary lenses share one texture across both passes and the light.
+    // Each pass reads its pull in red, with half alpha for the other axis.
+    if (!fringed) {
+      filter.append(
+        matrix(raw, "1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0 0.5", `across-pull-${k}`),
+        matrix(raw, "0 1 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 0 0.5", `down-pull-${k}`),
+      );
+    }
     // Each colour's ray: the content displaced as far as that colour bends.
     // The first pass reads the whole content, so it's kept to the box
     // outright; what follows from it stays there.
-    const rays = CHANNELS.map((_, i): [SVGElement, SVGElement] => {
-      const across = svg("feDisplacementMap", {
-        in: "SourceGraphic",
-        in2: `across-pull-${k}`,
+    // Chromium takes each point's content from the one pixel nearest, so a
+    // steep bend comes out in steps, and its lines hop a pixel at a time as
+    // the lens moves. A lens of curves is as steep as they come, so each of
+    // its rays through ink is the average of two a pixel apart, one either
+    // side of the bend (see place). It's only for screens with a pixel to a px, where the steps can be seen: it
+    // costs the GPU's process two fifths more. Safari would pay for it on
+    // the CPU, and has the drawn lens instead.
+    const taps = !ink || !evenly || box || devicePixelRatio >= 1.5 ? [0] : [-1, 1];
+    let soften: SVGElement | undefined;
+    if (blur && fringed) {
+      soften = svg("feGaussianBlur", { in: "SourceGraphic", result: `soft-${k}` });
+      filter.append(soften);
+    }
+    const rays = (fringed ? [] : CHANNELS).map((_, i) => {
+      const passes = taps.map((_, n): [SVGElement, SVGElement] => {
+        const tap = taps.length > 1 ? `-${n}` : "";
+        const across = svg("feDisplacementMap", {
+          in: "SourceGraphic",
+          in2: `across-pull-${k}`,
+          xChannelSelector: "R",
+          yChannelSelector: "A",
+          result: `across-${k}-${i}${tap}`,
+        });
+        const down = svg("feDisplacementMap", {
+          in: `across-${k}-${i}${tap}`,
+          in2: `down-pull-${k}`,
+          xChannelSelector: "A",
+          yChannelSelector: "R",
+          result: `ray-${k}-${i}${tap}`,
+        });
+        boxed.push(across);
+        filter.append(across, down);
+        return [across, down];
+      });
+      // Averaged one at a time, each weighed so that all count the same.
+      for (let n = 1; n < passes.length; n++) {
+        const before = n > 1 ? `ray-${k}-${i}-to-${n - 1}` : `ray-${k}-${i}-0`;
+        const result = n < passes.length - 1 ? `ray-${k}-${i}-to-${n}` : `ray-${k}-${i}`;
+        filter.append(sum(before, `ray-${k}-${i}-${n}`, n / (n + 1), 1 / (n + 1), result));
+      }
+      return passes;
+    });
+    // A lens with a fringe bends by maps of its own for each ray, each straight
+    // from the content: Chromium would draw a bend they shared again for each.
+    const fringes = (fringed ?? []).map((texture, n): [SVGElement, SVGElement] => {
+      const packed = typeof texture === "string";
+      const prepare = (url: string, axis: string) => {
+        const name = `${axis}-${k}-${n}`;
+        const map = image(url, name);
+        boxed.push(map);
+        // Fractional edges sample past the image. Fill with no pull before
+        // setting alpha to half for the axis that stays put on each pass.
+        const filled = `${name}-filled`;
+        const pull = `${name}-pull`;
+        filter.append(map, svg("feComposite", { in: name, in2: `neutral-${k}`, operator: "over", result: filled }));
+        if (packed) {
+          filter.append(matrix(filled, "1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0 0.5", pull));
+        } else {
+          const half = svg("feComponentTransfer", { in: filled, result: pull });
+          half.append(svg("feFuncA", { type: "linear", slope: 0, intercept: 0.5 }));
+          filter.append(half);
+        }
+        return pull;
+      };
+      // Keep the two successive samples: the vertical pass reads the
+      // horizontally displaced result, not the original backdrop.
+      const x = prepare(packed ? texture : texture[0], "across");
+      const y = packed ? x : prepare(texture[1], "down");
+      const along = svg("feDisplacementMap", {
+        in: soften ? `soft-${k}` : "SourceGraphic",
+        in2: x,
         xChannelSelector: "R",
         yChannelSelector: "A",
-        result: `across-${k}-${i}`,
+        result: `along-${k}-${n}`,
       });
-      const down = svg("feDisplacementMap", {
-        in: `across-${k}-${i}`,
-        in2: `down-pull-${k}`,
-        xChannelSelector: "A",
-        yChannelSelector: "R",
-        result: `ray-${k}-${i}`,
-      });
-      boxed.push(across);
-      filter.append(across, down);
-      return [across, down];
+      const down = svg("feDisplacementMap", { in: `along-${k}-${n}`, in2: y, xChannelSelector: "A", yChannelSelector: packed ? "G" : "R", result: `of-${k}-${n}` });
+      boxed.push(along);
+      filter.append(along, down);
+      return [along, down];
     });
-    filter.append(...(ink ? inked(k, ink) : spread(k)));
+    filter.append(...(fringed ? blended(k) : ink ? inked(k, ink) : spread(k)));
     // The blur, laid on as far as the rim bends: from the shape map's grey.
-    let soften: SVGElement | undefined;
-    if (blur) {
+    if (blur && !fringed) {
       soften = svg("feGaussianBlur", { in: `bent-${k}`, result: `soft-${k}` });
-      const weight = image(maps.shape(), `weight-${k}`);
-      boxed.push(weight);
       filter.append(
-        weight,
-        svg("feColorMatrix", { in: `weight-${k}`, type: "matrix", values: "0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 0 0 0 0", result: `bends-${k}` }),
+        matrix(shape, `0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  ${evenly ? 24 : 1} 0 0 0 0`, `bends-${k}`),
         soften,
         svg("feComposite", { in: `soft-${k}`, in2: `bends-${k}`, operator: "in", result: `soft-in-${k}` }),
         svg("feComposite", { in: `bent-${k}`, in2: `bends-${k}`, operator: "out", result: `sharp-${k}` }),
         svg("feComposite", { in: `soft-in-${k}`, in2: `sharp-${k}`, operator: "arithmetic", k2: 1, k3: 1, result: `softened-${k}` }),
       );
     }
-    const bent = blur ? `softened-${k}` : `bent-${k}`;
+    const bent = blur && !fringed ? `softened-${k}` : `bent-${k}`;
     // The light on the rim, from its grey: added as white, or on a light page
     // as shade multiplied in.
     let lit = bent;
@@ -761,7 +990,7 @@ function graph(lenses: Bend[], box: boolean, standIn: boolean): Graph {
     if (shine > 0) {
       const white = `0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 1 0 ${-128 / 255}`;
       const add = svg("feComposite", { in: `glint-${k}`, in2: bent, operator: "arithmetic", k2: shine, k3: 1, result: `lit-${k}` });
-      filter.append(svg("feColorMatrix", { in: merged("raw"), type: "matrix", values: white, result: `glint-${k}` }), add);
+      filter.append(matrix(raw, white, `glint-${k}`), add);
       light = (share) => add.setAttribute("k2", String(shine * share));
       lit = `lit-${k}`;
     } else if (shine < 0) {
@@ -769,14 +998,14 @@ function graph(lenses: Bend[], box: boolean, standIn: boolean): Graph {
         const row = `0 0 ${by} 0 ${1 - (128 * by) / 255}`;
         return `${row}  ${row}  ${row}  0 0 0 0 1`;
       };
-      const shade = svg("feColorMatrix", { in: merged("raw"), type: "matrix", values: values(shine), result: `shade-${k}` });
+      const shade = matrix(raw, values(shine), `shade-${k}`);
       filter.append(shade, svg("feComposite", { in: `shade-${k}`, in2: bent, operator: "arithmetic", k1: 1, result: `lit-${k}` }));
       light = (share) => shade.setAttribute("values", values(shine * share));
       lit = `lit-${k}`;
     }
     // Where the map covers, the bent content, split by the map's own alpha.
-    filter.append(svg("feComposite", { in: lit, in2: merged("raw"), operator: "in", result: merged("inside") }));
-    return { boxed, rays, soften, light };
+    filter.append(svg("feComposite", { in: lit, in2: raw, operator: "in", result: merged("inside") }));
+    return { boxed, rays, fringes, taps, soften, light };
   });
   if (!single) {
     for (const name of ["raw", "inside", ...(standIn ? ["shape"] : [])]) {
@@ -804,36 +1033,71 @@ interface Placed {
   height: number;
   reach: number;
   dispersion: number;
+  /** How far the rays of its fringe go at most, in px, if it has one. */
+  most: number;
   blur: number;
   /** The share of its rim's light it has now, where that comes and goes. */
   light?: number;
 }
 
+const BOUNDS = ["x", "y", "width", "height"] as const;
+
 // Places each lens's maps and passes over content `across` by `down` px.
 function place(graph: Graph, placed: Placed[], across: number, down: number, box: boolean): void {
+  const pixel = 1 / (devicePixelRatio || 1);
+  const resized = box && (graph.across !== across || graph.down !== down);
   if (!box) {
-    for (const [key, value] of Object.entries({ x: 0, y: 0, width: across, height: down })) {
-      graph.filter.setAttribute(key, String(value));
+    if (graph.across === undefined) {
+      graph.filter.setAttribute("x", "0");
+      graph.filter.setAttribute("y", "0");
     }
+    if (graph.across !== across) graph.filter.setAttribute("width", String(across));
+    if (graph.down !== down) graph.filter.setAttribute("height", String(down));
   }
   placed.forEach((lens, k) => {
     const part = graph.parts[k]!;
-    const spectrum = [1 + 0.2 * lens.dispersion, 1 + 0.1 * lens.dispersion, 1];
-    part.rays.forEach(([pullAcross, pullDown], i) => {
-      pullAcross.setAttribute("scale", String((box ? lens.reach / across : lens.reach) * spectrum[i]!));
-      pullDown.setAttribute("scale", String((box ? lens.reach / down : lens.reach) * spectrum[i]!));
-    });
-    // A blur of nothing is a tiny one: some browsers draw nothing at all for 0.
-    const blur = Math.max(lens.blur, 0.01);
-    part.soften?.setAttribute("stdDeviation", box ? `${blur / across} ${blur / down}` : String(blur));
-    part.light?.(lens.light ?? 1);
-    const rect = box
-      ? { x: lens.x / across, y: lens.y / down, width: lens.width / across, height: lens.height / down }
-      : { x: lens.x, y: lens.y, width: lens.width, height: lens.height };
-    for (const element of part.boxed) {
-      for (const [key, value] of Object.entries(rect)) element.setAttribute(key, String(value));
+    const last = part.last;
+    // A map's full pull is half its scale.
+    if (last?.most !== lens.most && part.fringes.length) {
+      const scale = String(2 * lens.most);
+      for (const [passAcross, passDown] of part.fringes) {
+        passAcross.setAttribute("scale", scale);
+        passDown.setAttribute("scale", scale);
+      }
     }
+    // Two rays of a colour land a device pixel apart at the rim (a pull is
+    // at most half the scale), and nearer together where it bends less.
+    // Limit the gap by the magnitude so a negative --lg-glass-bend still
+    // reverses the pull, even when sampling a colour twice.
+    if (part.rays.length && (resized || graph.pixel !== pixel || last?.reach !== lens.reach || last.dispersion !== lens.dispersion)) {
+      const spectrum = [1 + 0.2 * lens.dispersion, 1 + 0.1 * lens.dispersion, 1];
+      const apart = Math.min(pixel, Math.abs(lens.reach) * 0.1);
+      part.rays.forEach((passes, i) => {
+        passes.forEach(([pullAcross, pullDown], n) => {
+          const reach = lens.reach * spectrum[i]! + part.taps[n]! * apart;
+          pullAcross.setAttribute("scale", String(box ? reach / across : reach));
+          pullDown.setAttribute("scale", String(box ? reach / down : reach));
+        });
+      });
+    }
+    // A blur of nothing is a tiny one: some browsers draw nothing at all for 0.
+    if (part.soften && (resized || last?.blur !== lens.blur)) {
+      const blur = Math.max(lens.blur, 0.01);
+      part.soften.setAttribute("stdDeviation", box ? `${blur / across} ${blur / down}` : String(blur));
+    }
+    if (!last || last.light !== lens.light) part.light?.(lens.light ?? 1);
+    // On a slide only x changes. On a backdrop lift the box stays put.
+    for (const key of BOUNDS) {
+      if (!resized && last?.[key] === lens[key]) continue;
+      const unit = key === "x" || key === "width" ? across : down;
+      const value = String(box ? lens[key] / unit : lens[key]);
+      for (const element of part.boxed) element.setAttribute(key, value);
+    }
+    part.last = lens;
   });
+  graph.across = across;
+  graph.down = down;
+  graph.pixel = pixel;
 }
 
 interface Fit {
@@ -843,9 +1107,12 @@ interface Fit {
   shine: number;
   ink?: Ink;
   blur: number;
+  evenly: boolean;
   /** How far the rim reaches, in px, for the glass at its own size. */
   reach: number;
   dispersion: number;
+  /** How far the rays of its fringe go at most, in px, for the glass at its own size. */
+  most: number;
   width: number;
   height: number;
 }
@@ -941,7 +1208,11 @@ export function readStyle(element: HTMLElement): Read {
 
 // Draws the map for the glass's size, shape and light, or takes it from the
 // cache, along with the reach, dispersion and shine read off the glass.
-function fit(glass: HTMLElement, options: LensOptions, sized: HTMLElement = glass, read?: Read): Fit | null {
+function fit(
+  glass: HTMLElement,
+  options: LensOptions,
+  { sized = glass, read, standIn = false, packRays = false }: { sized?: HTMLElement; read?: Read; standIn?: boolean; packRays?: boolean } = {},
+): Fit | null {
   const style = read?.style ?? getComputedStyle(glass);
   const shape = sized === glass ? (read ? read.shape : shapeOf(glass, style)) : shapeOf(sized);
   if (!shape) return null;
@@ -959,12 +1230,23 @@ function fit(glass: HTMLElement, options: LensOptions, sized: HTMLElement = glas
   // the same on any page.
   const theme = page < 0 && !options.paintsLight ? LIGHT : DARK;
   const light = options.edgeWidth === undefined ? theme : { ...theme, edgeWidth: options.edgeWidth };
-  const key = [width, height, radius, shape.exponent ?? 2, density, JSON.stringify(light), JSON.stringify(options)].join("|");
-  const maps = encode(key, () => lensMap(shape, options, light, density));
   const blur = bends ? (options.blur ?? 0) : 0;
+  const pixel = 1 / (devicePixelRatio || 1);
+  const part = (corner: number) => ((corner + 0.5) / CORNERS.length - 0.5) * pixel;
+  const rays: Rays | undefined = options.fringe && {
+    bend: reach / 2,
+    apart: bends ? options.fringe[0] * Math.min(width, height) * dispersion : 0,
+    steps: STEPS,
+    from: STEPS.map((step) => (bends ? [part(Math.abs(step)), part(CORNERS[Math.abs(step)]!)] : [0, 0])),
+    // A pixel, and the blur, see a little past where a ray is from.
+    room: pixel + 3 * blur,
+  };
+  const key = [width, height, radius, shape.exponent ?? 2, density, JSON.stringify(light), JSON.stringify(options), JSON.stringify(rays), packRays].join("|");
+  const withShape = standIn || (!!blur && !rays);
+  const maps = encode(key, withShape, packRays, () => lensMap(shape, options, light, density, rays, withShape));
   // The page's shine is negative on a light page.
   const ink: Ink | undefined = options.ink ? (page < 0 ? "light" : "dark") : undefined;
-  return maps ? { maps, key: `${key}|${shine}|${ink}`, shine, ink, blur, reach, dispersion, width, height } : null;
+  return maps ? { maps, key: `${key}|${shine}|${ink}`, shine, ink, blur, evenly: !!options.curves, reach, dispersion, most: rays ? furthest(rays) : 0, width, height } : null;
 }
 
 /** Glass that moves over content of its own. */
@@ -990,6 +1272,8 @@ interface Member {
   amount: number;
   fit?: Fit;
   placed?: Placed;
+  behind?: DOMRect;
+  cut?: string;
 }
 
 /** Content under one or more lenses, and its filter. */
@@ -1020,20 +1304,24 @@ function render(surface: Surface): void {
   const across = content.offsetWidth ?? (content.clientWidth || from.width);
   const down = content.offsetHeight ?? (content.clientHeight || from.height);
   const shown: Member[] = [];
+  const unitX = from.width / across || 1;
+  const unitY = from.height / down || 1;
   if (across && down) {
-    // Each lens's box in the content's own pixels, past any scale on either.
-    const unit = from.width / across || 1;
+    // Each lens's box in the content's own pixels, past any scale on either,
+    // which may not be the same both ways.
     for (const member of surface.members) {
       const at = member.glass.getBoundingClientRect();
       if (!member.fit || !at.width || !at.height) continue;
-      const width = at.width / unit;
-      const height = at.height / unit;
+      const width = at.width / unitX;
+      const height = at.height / unitY;
       // The glass may be scaled, as when it lifts: its reach is with it.
-      const reach = member.fit.reach * (Math.min(width, height) / Math.min(member.fit.width, member.fit.height)) * member.amount;
+      const scale = (Math.min(width, height) / Math.min(member.fit.width, member.fit.height)) * member.amount;
+      const reach = member.fit.reach * scale;
+      const most = member.fit.most * scale;
       const { dispersion } = member.fit;
       const blur = member.fit.blur * member.amount;
       const light = member.options.lightLifts ? member.amount : 1;
-      member.placed = { x: (at.left - from.left) / unit, y: (at.top - from.top) / unit, width, height, reach, dispersion, blur, light };
+      member.placed = { x: (at.left - from.left) / unitX, y: (at.top - from.top) / unitY, width, height, reach, dispersion, most, blur, light };
       shown.push(member);
     }
   }
@@ -1049,7 +1337,21 @@ function render(surface: Surface): void {
   const standIn = shown.some((member) => member.replaces);
   surface.standIn = standIn;
   const structure = shown.map((member) => member.fit!.key).join("\n") + (standIn ? "\nstand-in" : "");
-  if (structure !== surface.built || !surface.graph) {
+  const placed = shown.map((member) => member.placed!);
+  const next = [
+    across,
+    down,
+    ...placed.flatMap(({ x, y, width, height, reach, dispersion, most, blur, light = 1 }) => [x, y, width, height, reach, dispersion, most, blur, light]),
+  ]
+    .map((value) => value.toFixed(2))
+    .join(" ");
+  const rebuild = structure !== surface.built;
+  if (!rebuild && surface.graph && next === surface.placed) return;
+  // Finish the layout reads before changing the filter or the first mask.
+  if (standIn) {
+    for (const member of shown) member.behind = member.replaces?.getBoundingClientRect();
+  }
+  if (rebuild || !surface.graph) {
     surface.graph?.filter.remove();
     surface.graph = graph(
       shown.map((member) => member.fit!),
@@ -1060,17 +1362,7 @@ function render(surface: Surface): void {
     surface.graph.filter.id = `${surface.name}-${++surface.version}`;
     container().append(surface.graph.filter);
     surface.built = structure;
-    surface.placed = "";
   }
-  const placed = shown.map((member) => member.placed!);
-  const next = [
-    across,
-    down,
-    ...placed.flatMap(({ x, y, width, height, reach, dispersion, blur, light = 1 }) => [x, y, width, height, reach, dispersion, blur, light]),
-  ]
-    .map((value) => value.toFixed(2))
-    .join(" ");
-  if (next === surface.placed) return;
   surface.placed = next;
   place(surface.graph, placed, across, down, box);
   // WebKit draws a filter again only when it's named anew; Chromium draws it
@@ -1086,11 +1378,10 @@ function render(surface: Surface): void {
     content.style.visibility = "visible";
     // What's replaced keeps everything but the lens's shape.
     const { x, y, width, height } = member.placed!;
-    const behind = member.replaces.getBoundingClientRect();
-    const unit = from.width / across || 1;
+    const behind = member.behind!;
     mask(member.replaces, {
-      image: `url("${member.fit!.maps.shape()}"), linear-gradient(#000, #000)`,
-      position: `${x + (from.left - behind.left) / unit}px ${y + (from.top - behind.top) / unit}px, 0 0`,
+      image: member.cut!,
+      position: `${x + (from.left - behind.left) / unitX}px ${y + (from.top - behind.top) / unitY}px, 0 0`,
       size: `${width}px ${height}px, 100% 100%`,
     });
   }
@@ -1287,20 +1578,32 @@ export function liftAhead(lift: (amount: number) => void, held: () => boolean): 
 }
 
 const MASKING = ["image", "position", "size", "repeat", "composite"] as const;
+interface MaskLayers {
+  image: string;
+  position: string;
+  size: string;
+}
+const masks = new WeakMap<HTMLElement, MaskLayers>();
 
 // Masks an element with its layers excluding each other, or clears its mask.
-export function mask(element: HTMLElement, layers?: { image: string; position: string; size: string }): void {
-  for (const part of MASKING) {
-    element.style.removeProperty(`-webkit-mask-${part}`);
-    element.style.removeProperty(`mask-${part}`);
+export function mask(element: HTMLElement, layers?: MaskLayers): void {
+  const last = masks.get(element);
+  if (!layers) {
+    masks.delete(element);
+    for (const part of MASKING) {
+      element.style.removeProperty(`-webkit-mask-${part}`);
+      element.style.removeProperty(`mask-${part}`);
+    }
+    return;
   }
-  if (!layers) return;
-  const values = { ...layers, repeat: "no-repeat", composite: "exclude" };
   for (const part of MASKING) {
+    if (last && (part === "repeat" || part === "composite" || last[part] === layers[part])) continue;
+    const value = part === "repeat" ? "no-repeat" : part === "composite" ? "exclude" : layers[part];
     // Older WebKit knows only the prefixed names, and calls exclude xor.
-    element.style.setProperty(`-webkit-mask-${part}`, part === "composite" ? "xor" : values[part]);
-    element.style.setProperty(`mask-${part}`, values[part]);
+    element.style.setProperty(`-webkit-mask-${part}`, part === "composite" ? "xor" : value);
+    element.style.setProperty(`mask-${part}`, value);
   }
+  masks.set(element, layers);
 }
 
 /**
@@ -1333,7 +1636,9 @@ export function createLens(glass: HTMLElement, content: HTMLElement, options: Le
   let active = false;
 
   const prepare = () => {
-    member.fit = fit(glass, options) ?? undefined;
+    const standIn = shared.members.some((other) => other.replaces);
+    member.fit = fit(glass, options, { standIn }) ?? undefined;
+    if (replaces && member.fit) member.cut = `url("${member.fit.maps.shape}"), linear-gradient(#000, #000)`;
   };
 
   const lens: Lens = {
@@ -1343,6 +1648,13 @@ export function createLens(glass: HTMLElement, content: HTMLElement, options: Le
       if (active) {
         shared.members.push(member);
         prepare();
+        // A stand-in clips every lens on its surface, including any that
+        // were already showing before the stand-in joined it.
+        if (replaces) {
+          for (const other of shared.members) {
+            if (other.fit && !other.fit.maps.shape) other.fit = fit(other.glass, other.options, { standIn: true }) ?? undefined;
+          }
+        }
       } else {
         shared.members.splice(shared.members.indexOf(member), 1);
         if (replaces) mask(replaces);
@@ -1385,16 +1697,25 @@ export interface BackdropLens {
  */
 export function createBackdropLens(glass: HTMLElement, options: LensOptions): BackdropLens {
   const name = `glisse-bend-${made++}`;
+  // An unknown gamut takes the same safe path as a wide one.
+  const srgb = options.fringe ? matchMedia("(color-gamut: srgb) and (not (color-gamut: p3))") : null;
   let fitted: Fit | null = null;
   let built: Graph | null = null;
   let key = "";
   let amount = 0;
   let version = 0;
+  const clear = () => {
+    built?.filter.remove();
+    fitted = built = null;
+    key = "";
+    glass.style.removeProperty("--lg-filter");
+  };
   const draw = () => {
     if (!fitted || !built) return;
     const { width, height, dispersion, blur } = fitted;
     const reach = fitted.reach * amount;
-    place(built, [{ x: 0, y: 0, width, height, reach, dispersion, blur: blur * amount }], width, height, false);
+    const most = fitted.most * amount;
+    place(built, [{ x: 0, y: 0, width, height, reach, dispersion, most, blur: blur * amount }], width, height, false);
     // As above: WebKit needs the filter named anew to draw it; Chromium
     // draws it when its parts change.
     if (boxUnits() || !glass.style.getPropertyValue("--lg-filter").includes(built.filter.id)) {
@@ -1402,7 +1723,7 @@ export function createBackdropLens(glass: HTMLElement, options: LensOptions): Ba
       glass.style.setProperty("--lg-filter", `url("#${built.filter.id}")`);
     }
   };
-  return {
+  const lens: BackdropLens = {
     update(next) {
       // In twentieths: each change rebuilds the backdrop's filter.
       next = Math.round(clamp(next, 0, 1) * 20) / 20;
@@ -1411,11 +1732,14 @@ export function createBackdropLens(glass: HTMLElement, options: LensOptions): Ba
       draw();
     },
     refit() {
-      fitted = fit(glass, options);
+      // The unlit backdrop has no work on flat glass. The label lens still
+      // draws its light and mask. Keep the amount for a later re-enable.
+      if (flat(glass)) return clear();
+      fitted = fit(glass, options, { packRays: srgb?.matches });
       if (!fitted) return;
       if (fitted.key !== key) {
         built?.filter.remove();
-        built = graph([{ maps: fitted.maps, shine: 0, blur: fitted.blur }], false, false);
+        built = graph([{ maps: fitted.maps, shine: 0, blur: fitted.blur, evenly: fitted.evenly }], false, false);
         built.filter.id = `${name}-${++version}`;
         container().append(built.filter);
         key = fitted.key;
@@ -1423,11 +1747,15 @@ export function createBackdropLens(glass: HTMLElement, options: LensOptions): Ba
       draw();
     },
     destroy() {
-      built?.filter.remove();
-      built = null;
-      glass.style.removeProperty("--lg-filter");
+      srgb?.removeEventListener("change", onGamut);
+      clear();
     },
   };
+  const onGamut = () => {
+    if (fitted) lens.refit();
+  };
+  srgb?.addEventListener("change", onGamut);
+  return lens;
 }
 
 interface Backdrop {
@@ -1495,9 +1823,9 @@ export function releaseBackdropLens(glass: HTMLElement): void {
  * `backdrop-filter`.
  */
 export function fitBackdropLens(glass: HTMLElement, options: LensOptions, sized: HTMLElement = glass, read?: Read): void {
-  const fitted = fit(glass, options, sized, read);
+  const fitted = fit(glass, options, { sized, read });
   if (!fitted) return;
-  const { maps, key, shine, reach, dispersion, width, height } = fitted;
+  const { maps, key, shine, reach, dispersion, most, width, height } = fitted;
   const id = `${key}|${reach}|${dispersion}`;
   let backdrop = backdrops.get(id);
   if (backdrop) {
@@ -1506,7 +1834,7 @@ export function fitBackdropLens(glass: HTMLElement, options: LensOptions, sized:
     backdrops.set(id, backdrop);
   } else {
     const built = graph([{ maps, shine }], false, false);
-    place(built, [{ x: 0, y: 0, width, height, reach, dispersion, blur: 0 }], width, height, false);
+    place(built, [{ x: 0, y: 0, width, height, reach, dispersion, most, blur: 0 }], width, height, false);
     const name = `glisse-backdrop-${++backdropFilters}`;
     built.filter.id = name;
     container().append(built.filter);

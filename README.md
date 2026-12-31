@@ -4,13 +4,15 @@
 
 **[Live demo →](https://wwog.github.io/glisse-fast/)** · **[Upstream Glisse](https://github.com/0kzh/glisse)** · **[MIT](LICENSE)**
 
-Glisse Fast is a performance-focused fork of [Glisse](https://github.com/0kzh/glisse), a faithful implementation of Apple's Liquid Glass for the web. The components, their API and their look are unchanged. The work is under the glass: lens rendering is substantially faster, glass no longer re-fits itself on unrelated re-renders, and several long-standing scroll and style-recalculation bugs are fixed.
+Glisse Fast is a performance-focused fork of [Glisse](https://github.com/0kzh/glisse), a faithful implementation of Apple's Liquid Glass for the web. It keeps the upstream component API and optimizes lens rendering, scrolling and style recalculation.
+
+This version tracks [Glisse v1.0.4](https://github.com/0kzh/glisse/tree/v1.0.4). Tab bars and segmented controls now stretch and rebound during drags, with a seven-ray colour fringe along the lifted lens in Chromium. Tab bars handle overlapping taps. Glass now defaults to 2px of blur, which you can override with `--lg-blur`.
 
 The demo, **Aurora**, is an Apple-style agent app built entirely from Glisse components. It is deployed to GitHub Pages on every push.
 
 ## Performance
 
-- **Three lens maps in one texture.** The pull-across, pull-down and light maps are packed into a single RGBA image, so a lens costs one PNG encode and decode instead of three. The shape map is drawn only when a filter needs it.
+- **Three lens maps in one texture.** For ordinary lenses, a single RGBA image holds both directions of pull and the light. Filters encode the shape mask only when needed. The seven-ray fringe uses separate greyscale maps for each ray and reuses them as the lens lifts.
 - **Most of the lens map is skipped.** Distance to a rounded rectangle takes a cheap straight-edge path with no `hypot`, pixels beyond the bend band return immediately, and pixels whose light and bend round to nothing are not shaded. The neutral background is written a word at a time instead of pixel by pixel.
 - **Cheaper light math.** The common exponents (1, 1.5, 2, 3) use multiplication and a square root instead of `x ** p`; per-row and per-column direction values are precomputed; light settings are hoisted out of the inner loop.
 - **Re-fitting only when something changed.** Each piece of glass remembers the box, radius, tint, theme and `--lg-*` values it was fitted for. A parent re-render — a streaming message, a ticking timer — no longer re-fits every piece of glass on the page.
@@ -76,6 +78,7 @@ Requires React 18 or later.
 
 ```sh
 npm install            # library dependencies
+npm test               # upstream component tests and fork regressions
 npm run typecheck
 npm run build          # dist/
 
@@ -111,6 +114,6 @@ Glisse Fast keeps upstream's components and API. Upstream's documentation site, 
 
 ## Upstream and license
 
-Glisse Fast is based on [Glisse](https://github.com/0kzh/glisse) by [Kelvin Zhang](https://github.com/0kzh). The components, their names and their API are his work; this fork changes the rendering internals and adds the Aurora demo and the GitHub Pages deployment. The GPUI port described in upstream's README is not part of this repository.
+Glisse Fast is based on [Glisse](https://github.com/0kzh/glisse) by [Kelvin Zhang](https://github.com/0kzh). The components, their names and their API are his work. This fork changes the rendering internals and adds the Aurora demo and the GitHub Pages deployment.
 
 MIT — see [LICENSE](LICENSE).
